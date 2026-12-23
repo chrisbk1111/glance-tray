@@ -14,7 +14,6 @@ A small widget for the Windows taskbar. It shows what's playing and how your fil
 - **Music and video:** Shows Spotify, browsers, video players and anything else Windows recognizes as playing. Play, pause, skip, seek, and change or mute the volume of each app.
 - **Copying and moving files:** Shows File Explorer's progress, time left and speed, with Pause, Resume and Cancel. Other programs that show progress on their taskbar button appear as a percentage.
 - **One spot for everything:** There is only ever one widget. Scroll over its icon to switch cards, or right-click to see them all.
-- **Long titles in full:** Titles and artists that don't fit scroll by slowly.
 - **Keeps out of the way:** When it meets app buttons or another program's taskbar display, the widget moves aside or shrinks, and goes back when there's room.
 - **Tab by tab (optional):** With the browser extension connected, every tab that plays sound gets its own card and its own volume.
 
@@ -65,7 +64,6 @@ The app works without it, but then the volume applies to every tab in that brows
 - With several monitors, the widget only appears on the main monitor's taskbar.
 - If even the narrow widget doesn't fit in the taskbar, it floats just next to the taskbar instead.
 - It can't detect things another program draws inside the taskbar without a window (some Windhawk mods), or on a see-through window that covers more than half of the taskbar, so it may overlap them. Try Nudge left / Nudge right or "On screen".
-- Scrolling a long title uses a little more CPU. If you turn off animation effects in Windows Settings, long titles end in "…" instead.
 - Windows has no official way to put something like this in the taskbar. An update to Windows may hide the widget or stop it from reading progress.
 - A file copy that ends very quickly may disappear without showing "Done".
 - In Firefox and Zen without the extension, heavy pages that never stop changing may use more CPU in the browser.
