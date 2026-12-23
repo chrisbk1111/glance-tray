@@ -6,7 +6,7 @@ A small widget for the Windows taskbar. It shows what's playing and how your fil
 
 <img src="docs/images/light.png" width="370" alt="Light mode: the widget in the taskbar with the music panel open above it"> <img src="docs/images/dark.png" width="370" alt="Dark mode: file move progress with Pause and Cancel buttons">
 
-(Light and dark mode, with made-up songs and files.)
+(Light and dark mode. Example screens.)
 
 > **This is a beta.** It was built and tested on a single Windows 11 PC set to Korean. There is code for Windows 10 22H2 and for English Windows, but neither has been tried on a real PC yet.
 
@@ -18,11 +18,11 @@ A small widget for the Windows taskbar. It shows what's playing and how your fil
 - **Tab by tab (optional):** With the browser extension connected, every tab that plays sound gets its own card and its own volume.
 
 ## Install
-1. Download `Glance.Tray_…_x64-setup.exe` from [Releases](https://github.com/chrisbk1111/glance-tray/releases) and run it. It installs right away without asking anything, and you don't need administrator rights.
+1. Download `Glance.Tray_…_x64-setup.exe` from [Releases](https://github.com/chrisbk1111/glance-tray/releases) and run it. Click "Next" to install. You don't need administrator rights.
 2. The app isn't signed yet, so you may see **"Windows protected your PC"**. Check that the file's SHA-256 matches the one in the release notes, then choose "More info" > "Run anyway". You can get the value in PowerShell with `Get-FileHash filename`.
-3. The app starts by itself when the installation finishes, and the widget appears to the left of the system tray (the icons next to the clock). Later, open **Glance Tray** from the Start menu.
+3. Click "Finish" and the app starts. The widget appears to the left of the system tray (the icons next to the clock). Later, open **Glance Tray** from the Start menu.
 
-If it's already installed, the installer updates it and keeps your settings. If you have Taskbar Status (its old name), your settings are moved over and the old app is removed. The installer closes any copy that's running, so there's only ever one widget.
+If it's already installed, the installer updates it right away without asking and keeps your settings. If you have Taskbar Status (its old name), your settings are moved over and the old app is removed. The installer closes any copy that's running, so there's only ever one widget.
 
 The app draws its interface with Microsoft WebView2. If it's missing or too old, the installer gets it from Microsoft. Windows 11 usually has it already.
 
@@ -85,4 +85,4 @@ The installer ends up in `src-tauri/target/release/bundle/nsis`. `npm test` runs
 How everything works, how the code is organized and how to run the tests is described in [the detailed notes](docs/자세한%20안내.md) (in Korean).
 
 ## License
-[MIT](LICENSE). The third-party code it includes keeps its own licenses, listed in [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt). Spotify, YouTube and other names and trademarks belong to their owners, and this program isn't affiliated with them.
+[MIT](LICENSE). The third-party code it includes keeps its own licenses, listed in [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt). Spotify, YouTube and other names and trademarks belong to their owners, and this program isn't affiliated with them. The album cover and the logo in the picture above also belong to their owners and aren't covered by the MIT license.

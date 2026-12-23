@@ -1,13 +1,15 @@
 """설치 프로그램을 진짜로 돌려 보는 시험. app_test.py의 시험용 사본을 Tauri로 포장한 뒤, 설치 스크립트에서 폴더와 레지스트리 자리만
 시험용으로 바꿔 다시 만들고, 화면에 보이지 않는 데스크톱에서 두 번 눌러 켠 것처럼 켠다. 이 PC에 설치되거나 남는 것은 없다.
-처음 설치, 켜 둔 채 다시 설치, 새 버전과 예전 버전, 예전 이름의 앱이 깔린 PC, 제거를 본다. 어느 때든 상태창은 하나여야 한다.
+설치 화면의 단추는 마우스 대신 그 창에 메시지를 보내 누른다. 처음 설치와 취소, 켜 둔 채 다시 설치, 새 버전과 예전 버전, 예전 이름의 앱이 깔린 PC, 제거를 본다. 어느 때든 상태창은 하나여야 한다.
 
     python tests/setup_test.py [시험 이름...]
 """
-import json, os, re, shutil, socket, subprocess, sys, time, traceback, winreg
+import os, re, shutil, socket, subprocess, sys, time, traceback, winreg
+import ctypes as C, ctypes.wintypes as W
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from _cargo import cargo
-from app_test import CONF, EARLY, FORK, ID, LOCAL, NAME, NO_WINDOW, OLD, REAL, ROAMING, ROOT, RUN_KEY, SOFTWARE, THEME, WORK, App, Desktop, build, clean, forget, leave_old_things, linked, until, values, u
+from app_test import CONF, EACH, EARLY, FORK, HANGUL, ID, LOCAL, NAME, NO_WINDOW, OLD, REAL, ROAMING, ROOT, RUN_KEY, SOFTWARE, THEME, WORK, App, Desktop, build, clean, forget, leave_old_things, linked, until, values, k, u
 
 BOX = WORK / "setup"
 GECKO = "taskbar-status@gtprobe.github.io"
@@ -19,6 +21,9 @@ UPDATE = BOX / "webview2-update.txt"    # 오래된 WebView2를 업데이트하�
 MAKENSIS = Path(os.environ["LOCALAPPDATA"]) / "tauri/NSIS-3.13/makensis.exe"
 EXE = PLACE["$LOCALAPPDATA"] / NAME / "taskbar-status.exe"
 VERSION = CONF["version"]
+KOREAN, ENGLISH = 1042, 1033
+WORDS = {KOREAN: ("다음 >", "마침", "취소", f"{NAME} 실행하기(&R)"), ENGLISH: ("&Next >", "&Finish", "Cancel", f"&Run {NAME}")}
+NEXT, FINISH, CANCEL, RUN = WORDS[KOREAN if k.GetUserDefaultUILanguage() & 0x3FF == 0x12 else ENGLISH]     # 설치 화면은 Windows의 언어를 따른다
 
 
 def package():
@@ -31,9 +36,9 @@ def package():
     return WORK / "target/debug/nsis/x64"
 
 
-def setup(source, version=VERSION, old=False, early=False, exe=None):
-    """설치 파일을 만든다. old: 이름을 바꾸기 전의 앱 (예전 훅을 쓰고, 앱 대신 old_app.exe가 들어 있다). early: 공개 전의 시험판 (앱 ID의 일부가 다르다)"""
-    at = BOX / ("script-old" if old else "script-early" if early else f"script-{version}")
+def setup(source, version=VERSION, old=False, early=False, exe=None, lang=None):
+    """설치 파일을 만든다. old: 이름을 바꾸기 전의 앱 (예전 훅을 쓰고, 앱 대신 old_app.exe가 들어 있다). early: 공개 전의 시험판 (앱 ID의 일부가 다르다). lang: 그 언어의 Windows인 것처럼"""
+    at = BOX / ("script-old" if old else "script-early" if early else f"script-{version}{lang or ''}")
     shutil.copytree(source, at, ignore=shutil.ignore_patterns("*.exe"))
     hooks = ROOT / ("tests/old/hooks.nsh" if old else "src-tauri/windows/hooks.nsh")
     shutil.copy2(hooks, at / "hooks.nsh")
@@ -73,6 +78,9 @@ def setup(source, version=VERSION, old=False, early=False, exe=None):
             for name, v in define.items():
                 s, n = re.subn(rf'(?m)^!define {name} ".*"$', lambda _: f'!define {name} "{v}"', s)
                 assert n == 1, name
+            if lang:
+                assert s.count("Function .onInit\n") == 1
+                s = s.replace("Function .onInit\n", f"Function .onInit\n  StrCpy $LANGUAGE {lang}\n")
         f.write_text(s, encoding="utf-8-sig", newline="\n")
     assert used >= swaps.keys() - {REAL[1], 'HKCU "Software" ' if old else None}, swaps.keys() - used
     r = subprocess.run([MAKENSIS, "-V2", "-INPUTCHARSET", "UTF8", "-OUTPUTCHARSET", "UTF8", at / "installer.nsi"], cwd=at, capture_output=True, creationflags=NO_WINDOW)
@@ -84,7 +92,7 @@ class PC(App):
     """아무것도 깔리지 않은 시험용 PC"""
     def __init__(self, desk, files):
         clean()
-        self.desk, self.files, self.exe = desk, files, EXE
+        self.desk, self.files, self.exe, self.setups = desk, files, EXE, []
         for d in (*PLACE.values(), *(BOX / d for d in ("Dev", "Mine"))):
             shutil.rmtree(d, ignore_errors=True)
             d.mkdir()
@@ -96,17 +104,72 @@ class PC(App):
             s.bind(("127.0.0.1", 0))
             self.port = s.getsockname()[1]
 
-    def install(self, what=VERSION, *args, seconds=60):
+    def install(self, what=VERSION, *args, seconds=30):
         """설치 파일을 연다. 아무것도 누르지 않아도 끝나야 한다."""
-        process = self.launch(*args, exe=self.files[what])
-        try:
-            return self.left(process, seconds)
-        finally:
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True, creationflags=NO_WINDOW) if self.running(process) else None
+        return self.left(self.open(what, *args), seconds)
+
+    def first(self, what=VERSION):
+        """처음 설치한다. 다음과 마침을 한 번씩만 누르면 된다."""
+        setup = self.open(what)
+        self.press(setup, NEXT)
+        self.press(setup, FINISH)
+        return self.left(setup)
+
+    def open(self, what=VERSION, *args):
+        self.setups.append(self.launch(*args, exe=self.files[what]))
+        return self.setups[-1]
 
     def running(self, process):
-        from app_test import k
         return k.WaitForSingleObject(process.p, 0) != 0
+
+    def screen(self, setup):
+        """설치 화면에 보이는 글자와 그 글자가 있는 창"""
+        def look():
+            found = {}
+            def each(h, _):
+                pid, text = W.DWORD(), C.create_unicode_buffer(2048)
+                u.GetWindowThreadProcessId(W.HWND(h), C.byref(pid))
+                if pid.value == setup.pid and u.IsWindowVisible(h):
+                    u.InternalGetWindowText(W.HWND(h), text, 2048)
+                    found[text.value] = h
+                return True
+            def top(h, _):
+                return each(h, 0) and (u.EnumChildWindows(h, EACH(each), 0) or True)
+            u.EnumDesktopWindows(self.desk.handle, EACH(top), 0)
+            return found
+        return self.desk.do(look)
+
+    def button(self, setup, text):
+        """누를 수 있는 단추가 나올 때까지 기다린다"""
+        def look():
+            assert self.running(setup), f"'{text}' 단추가 나오기 전에 끝남"
+            h = self.screen(setup).get(text)
+            return h if h and u.IsWindowEnabled(W.HWND(h)) else None
+        return until(look, f"설치 화면의 '{text}' 단추")
+
+    def press(self, setup, text):
+        h = self.button(setup, text)
+        self.desk.do(lambda: u.PostMessageW(W.HWND(u.GetParent(h)), 0x111, u.GetDlgCtrlID(W.HWND(h)), W.LPARAM(h)))
+
+    def uncheck(self, setup, text):
+        h = self.button(setup, text)
+        self.desk.do(lambda: u.SendMessageW(h, 0xF1, 0, None))
+
+    def shut(self, setup):
+        """창의 X"""
+        h = self.button(setup, NEXT)
+        self.desk.do(lambda: u.PostMessageW(W.HWND(u.GetParent(h)), 0x10, 0, 0))
+
+    def state(self):
+        """설치하면 달라지는 것 전부: 폴더, 바로 가기, 레지스트리"""
+        def tree(key):
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as h:
+                    inner = [winreg.EnumKey(h, i) for i in range(winreg.QueryInfoKey(h)[0])]
+            except FileNotFoundError:
+                return None
+            return values(key), {n: tree(rf"{key}\{n}") for n in inner}
+        return sorted(p for d in PLACE.values() for p in d.rglob("*")), tree(SOFTWARE)
 
     def entries(self):
         """Windows 설정의 설치된 앱: 이름과 버전"""
@@ -132,6 +195,8 @@ class PC(App):
         return self.ev("await __TAURI__.core.invoke('get_settings')")
 
     def close(self):
+        for setup in filter(self.running, self.setups):
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(setup.pid)], capture_output=True, creationflags=NO_WINDOW)
         for exe in (EXE, BOX / "Dev/taskbar-status.exe"):
             self.exe = exe
             super().close()
@@ -142,18 +207,87 @@ BOTH = [rf"Desktop\{NAME}.lnk", rf"Programs\{NAME}.lnk"]
 
 
 def test_first_time(pc):
-    assert pc.install() == 0
-    pc.one()
+    """처음 설치. 다음을 누르기 전에는 아무것도 깔리지 않고, 다 깔린 뒤에는 마침을 누를 때까지 기다렸다가 앱을 켠다."""
+    before = pc.state()
+    setup = pc.open()
+    pc.button(setup, NEXT)
+    time.sleep(1)
+    assert pc.running(setup) and pc.state() == before and not WEBVIEW.exists()
+    pc.press(setup, NEXT)
+    pc.button(setup, FINISH)
+    time.sleep(1)
+    assert pc.running(setup) and pc.entries() == {NAME: VERSION} and not pc.pids()
     assert WEBVIEW.exists(), "WebView2가 없는 PC에서는 받아서 설치해야 한다"
+    pc.press(setup, FINISH)
+    assert pc.left(setup) == 0
+    pc.one()
     assert pc.shortcuts() == BOTH and pc.entries() == {NAME: VERSION}
     assert values(RUN_KEY) == {}, "자동 시작은 고른 사람만"
+
+
+def test_cancel(pc):
+    """안내 화면에서 취소하거나 창을 닫으면 아무것도 깔리거나 등록되지 않는다"""
+    before = pc.state()
+    for close in (lambda: pc.press(setup, CANCEL), lambda: pc.shut(setup)):
+        setup = pc.open()
+        close()
+        assert pc.left(setup) == 1
+        assert pc.state() == before and not WEBVIEW.exists() and not pc.desk.windows()
+
+
+def test_finish(pc):
+    """완료 화면이 떠 있는 동안 앱을 먼저 켜도 상태창은 하나고, 켜지 않기로 하면 켜지 않는다"""
+    setup = pc.open()
+    pc.press(setup, NEXT)
+    pc.button(setup, FINISH)
+    pc.launch()
+    pc.pill()
+    pc.press(setup, FINISH)
+    assert pc.left(setup) == 0
+    pc.one()
+    pc.close()
+    PC.__init__(pc, pc.desk, pc.files)
+    setup = pc.open()
+    pc.press(setup, NEXT)
+    pc.button(setup, FINISH)
+    pc.uncheck(setup, RUN)
+    pc.press(setup, FINISH)
+    assert pc.left(setup) == 0
+    time.sleep(2)
+    assert not pc.pids() and pc.entries() == {NAME: VERSION} and pc.shortcuts() == BOTH
+
+
+def test_languages(pc):
+    """설치 화면은 한국어나 영어로만 나온다"""
+    for lang, (next, finish, cancel, run) in WORDS.items():
+        setup = pc.open(lang)
+        pc.button(setup, next)
+        first = pc.screen(setup)
+        pc.press(setup, next)
+        pc.button(setup, finish)
+        last = pc.screen(setup)
+        assert cancel in first and run in last
+        for text in [*first, *last]:
+            korean = bool(HANGUL.search(text))
+            assert korean if lang == KOREAN and len(text) > 40 else lang == KOREAN or not korean, text
+        pc.uncheck(setup, run)
+        pc.press(setup, finish)
+        assert pc.left(setup) == 0
+        PC.__init__(pc, pc.desk, pc.files)
+
+
+def test_silent(pc):
+    """/S는 화면 없이 깔기만 하고 앱을 켜지 않는다"""
+    assert pc.install(VERSION, "/S") == 0
+    time.sleep(2)
+    assert pc.entries() == {NAME: VERSION} and pc.shortcuts() == BOTH and WEBVIEW.exists() and not pc.pids()
 
 
 def test_old_webview2(pc):
     """화면에 쓰는 CSS(light-dark)를 모르는 WebView2면 업데이트하고, 충분히 새것이면 그대로 둔다."""
     for version, old in (("122.0.2365.106", True), ("123.0.2420.47", False), ("143.0.3650.80", False)):
         winreg.SetValueEx(winreg.CreateKey(winreg.HKEY_CURRENT_USER, rf"{SOFTWARE}\Microsoft\EdgeUpdate\Clients\{{gtprobe}}"), "pv", 0, winreg.REG_SZ, version)
-        assert pc.install() == 0
+        assert (pc.install if pc.entries() else pc.first)() == 0
         pc.one()
         assert UPDATE.exists() == old, version
         assert not WEBVIEW.exists()
@@ -162,7 +296,7 @@ def test_old_webview2(pc):
 
 def test_again_while_running(pc):
     """같은 설치 파일을 또 열어도 상태창은 하나고, 설정과 자동 시작은 그대로다. 버전이 높거나 낮아도 같다."""
-    pc.install()
+    pc.first()
     pc.pill()
     pc.ev("await __TAURI__.core.invoke('probe_click', { id: 'mode:B' })")
     pc.ev("await __TAURI__.core.invoke('probe_click', { id: 'autostart' })")
@@ -198,7 +332,7 @@ def test_after_a_copy_from_elsewhere(pc):
     process = pc.launch()
     pc.pill()
     pc.exe = EXE
-    assert pc.install() == 0
+    assert pc.first() == 0
     pc.left(process, 1)
     pc.one()
 
@@ -245,9 +379,8 @@ def test_replaces_an_earlier_id(pc):
 
 
 def test_leftovers_of_a_deleted_app(pc):
-    """폴더를 손으로 지워 등록만 남은 PC. 예전 이름의 것은 목록에서 빠지고, 새 이름의 것은 처음처럼 설치된다."""
-    pc.install("old", "/S")
-    pc.install()
+    """폴더를 손으로 지워 등록만 남은 PC. 예전 이름의 것은 목록에서 빠지고, 새 이름의 것은 처음처럼 안내부터 나온다."""
+    assert pc.first() == 0
     pc.one()
     pc.close()
     shutil.rmtree(EXE.parent)
@@ -256,7 +389,11 @@ def test_leftovers_of_a_deleted_app(pc):
     winreg.SetValue(winreg.HKEY_CURRENT_USER, rf"{UNINSTALL}\{OLD_NAME}", winreg.REG_SZ, "")
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, rf"{UNINSTALL}\{OLD_NAME}") as h:
         winreg.SetValueEx(h, "UninstallString", 0, winreg.REG_SZ, f'"{PLACE["$LOCALAPPDATA"] / OLD_NAME}\\uninstall.exe"')
-    assert pc.install() == 0
+    before = pc.state()
+    setup = pc.open()
+    pc.press(setup, CANCEL)
+    assert pc.left(setup) == 1 and pc.state() == before
+    assert pc.first() == 0
     pc.one()
     assert pc.shortcuts() == BOTH
 
@@ -267,7 +404,7 @@ def test_uninstall(pc):
         assert pc.left(pc.launch("/S", *args, exe=EXE.with_name("uninstall.exe"))) == 0
         until(lambda: not EXE.parent.exists() and not pc.entries(), "제거")
     def fill():
-        pc.install()
+        pc.first()
         pc.pill()
         pc.ev("await __TAURI__.core.invoke('probe_click', { id: 'autostart' })")
         for name in (ID, OLD, EARLY):
@@ -297,7 +434,7 @@ def test_uninstall(pc):
     assert not values(rf"{SOFTWARE}\gtearly\{NAME}")
 
 
-TESTS = [test_first_time, test_old_webview2, test_again_while_running, test_after_a_copy_from_elsewhere, test_replaces_the_old_name, test_replaces_an_earlier_id, test_leftovers_of_a_deleted_app, test_uninstall]
+TESTS = [test_first_time, test_cancel, test_finish, test_languages, test_silent, test_old_webview2, test_again_while_running, test_after_a_copy_from_elsewhere, test_replaces_the_old_name, test_replaces_an_earlier_id, test_leftovers_of_a_deleted_app, test_uninstall]
 
 
 def main():
@@ -306,7 +443,10 @@ def main():
     shutil.rmtree(BOX, ignore_errors=True)
     (BOX / "old").mkdir(parents=True)
     shutil.copy2(WORK / "target/debug/examples/old_app.exe", BOX / "old/taskbar-status.exe")
-    files = {v: setup(source, v) for v in (VERSION, "9.0.0", "0.1.0")} | {"old": setup(source, "0.2.0-beta.6", old=True), "early": setup(source, "0.2.0-beta.8", early=True)}
+    want = {v: dict(version=v) for v in (VERSION, "9.0.0", "0.1.0")} | {lang: dict(lang=lang) for lang in WORDS}
+    want |= {"old": dict(version="0.2.0-beta.6", old=True), "early": dict(version="0.2.0-beta.8", early=True)}
+    with ThreadPoolExecutor() as pool:
+        files = dict(zip(want, pool.map(lambda options: setup(source, **options), want.values())))
     desk, failed = Desktop(), 0
     for t in TESTS:
         if sys.argv[1:] and t.__name__ not in sys.argv[1:]:

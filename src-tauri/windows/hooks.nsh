@@ -1,10 +1,12 @@
 ﻿; 설치 프로그램에 끼워 넣는 훅 (tauri.conf.json의 bundle > windows > nsis > installerHooks). tests/setup_test.py가 진짜로 돌려 본다.
 ;
-; 설치: 아무것도 묻지 않고 진행 화면만 보여 준다. 이미 있으면 그 자리에서 바꾸고 설정을 그대로 둔다. 상태창은 늘 하나만 남는다.
+; 처음 설치: 안내 화면에서 "다음"을 눌러야 시작하고, 끝나면 완료 화면에서 "마침"을 누른다. 고를 화면은 없다.
+; 업데이트: 이 앱이나 예전 이름의 앱이 깔려 있으면 묻지 않고 진행 화면만 보여 준다. 그 자리에서 바꾸고 설정을 그대로 둔다.
+; 둘 다 상태창은 늘 하나만 남는다.
 ;   1. 깔려 있던 앱을 --setup으로 불러, 켜져 있는 상태창과 브라우저 중계를 모두 끈다 (old.rs)
 ;   2. 새 파일을 놓은 뒤 새 앱을 --setup으로 불러, 예전 이름의 앱까지 끄고 자동 시작을 옮긴다
 ;   3. 예전 이름(Taskbar Status, 0.2.0-beta.6까지)으로 깔린 앱을 조용히 제거한다
-;   4. 새 앱을 켠다
+;   4. 새 앱을 켠다. 처음 설치할 때는 여기서 켜지 않고, 완료 화면의 "실행하기"를 끄지 않았으면 "마침"을 누를 때 켠다
 ;
 ; 제거: "브라우저 확장 프로그램 연결…"을 쓰면 앱(link.rs)이 HKCU에 네이티브 메시징 등록을 만들고, "Windows 시작할 때 켜기"를 고르면
 ; 앱(autostart.rs)이 HKCU의 Run에 값 하나를 만든다. 그 등록들만 지운다. 값이 이 앱의 것을 가리킬 때만 지우므로 다른 프로그램의 등록은 남는다.
@@ -16,22 +18,53 @@
 ; ---------- 설치 ----------
 
 ; 창이 뜨기 직전에 불린다. /S로 켜면 창이 없어 불리지 않는다.
-!define MUI_CUSTOMFUNCTION_GUIINIT StartWithoutAsking
+!define MUI_CUSTOMFUNCTION_GUIINIT AskOnlyTheFirstTime
+
+; 첫 화면(안내)에서 "다음"을 눌렀을 때 불린다
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE ForgetDeletedApp
+
+; 1042: 한국어, 1033: 영어. Tauri의 기본 글은 다른 프로그램을 모두 닫으라고 한다.
+LangString welcomeText 1033 "This installs $(^NameDA) on this PC, just for you. You don't need to close any other programs.$\r$\n$\r$\n$_CLICK"
+LangString welcomeText 1042 "이 PC의 현재 사용자에게 $(^NameDA)를 설치합니다. 다른 프로그램을 닫지 않아도 됩니다.$\r$\n$\r$\n$_CLICK"
+!define MUI_WELCOMEPAGE_TEXT "$(welcomeText)"
+
+; 설치 위치를 고르는 화면은 뺀다
+!macroundef MUI_PAGE_DIRECTORY
+!macro MUI_PAGE_DIRECTORY
+  !undef MUI_PAGE_CUSTOMFUNCTION_PRE
+!macroend
 
 ; 여기서는 쓸 변수들이 이미 선언돼 있다
 !macro NSIS_HOOK_PREFINISHPAGE
-  Function StartWithoutAsking
-    StrCpy $PassiveMode 1
+  ; 다 깔리면 완료 화면으로 바로 넘어간다
+  !undef MUI_FINISHPAGE_NOAUTOCLOSE
+
+  Function AskOnlyTheFirstTime
     ReadRegStr $R9 HKCU "${UNINSTKEY}" "UninstallString"
     ${If} $R9 != ""
-      ${If} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
-        ; 있던 것을 지우지 않고 덮어쓴다. 처음 설치할 때 켜면 WebView2가 없는 PC에서 받지 않고 넘어간다.
-        StrCpy $UpdateMode 1
-      ${Else}
-        ; 폴더만 지워 등록이 남은 것이다. 그대로 두면 없는 제거 프로그램을 부르다 멈춘다.
-        DeleteRegKey HKCU "${UNINSTKEY}"
+    ${AndIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+      StrCpy $PassiveMode 1
+      ; 있던 것을 지우지 않고 덮어쓴다. 처음 설치할 때 켜면 WebView2가 없는 PC에서 받지 않고 넘어간다.
+      StrCpy $UpdateMode 1
+      Return
+    ${EndIf}
+    ; 예전 이름의 앱이 깔려 있으면 그것의 업데이트다
+    ReadRegStr $R9 HKCU "${OLDUNINSTKEY}" "UninstallString"
+    ${If} $R9 != ""
+      StrCpy $R9 $R9 -1 1
+      ${GetParent} $R9 $R9
+      ${If} ${FileExists} "$R9\${MAINBINARYNAME}.exe"
+        StrCpy $PassiveMode 1
       ${EndIf}
     ${EndIf}
+    ${If} $PassiveMode = 1      ; 안내 화면이 나오지 않는다
+      Call ForgetDeletedApp
+    ${EndIf}
+  FunctionEnd
+
+  ; 폴더만 지워 등록이 남은 것이다. 그대로 두면 이미 깔려 있다며 묻고, 없는 제거 프로그램을 부르다 멈춘다.
+  Function ForgetDeletedApp
+    DeleteRegKey HKCU "${UNINSTKEY}"
   FunctionEnd
 !macroend
 
@@ -65,7 +98,8 @@
     ${EndIf}
   ${EndIf}
 
-  ${IfNot} ${Silent}
+  ${If} $PassiveMode = 1
+  ${AndIfNot} ${Silent}
     nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
   ${EndIf}
   Pop $R9
