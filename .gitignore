@@ -1,0 +1,23 @@
+node_modules/
+target/
+__pycache__/
+*.log
+
+# 배포 파일, 소스 백업, 내부 메모
+/release/
+/backups/
+/private/
+
+# 키와 비밀 값
+*.pem
+*.key
+*.pfx
+*.p12
+.env*
+
+# 편집기, 운영 체제
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

@@ -1,0 +1,5 @@
+{
+  "name": { "message": "Glance Tray" },
+  "description": { "message": "소리 나는 탭을 Windows 앱 Glance Tray에 하나씩 보여 주고, 탭마다 음량을 따로 조절합니다." },
+  "allowDownloads": { "message": "Windows 10 다운로드 진행률 표시 허용" }
+}

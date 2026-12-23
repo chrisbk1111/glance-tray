@@ -1,0 +1,17 @@
+{
+  "name": "taskbar-status",
+  "private": true,
+  "license": "MIT",
+  "author": "chrisbk1111",
+  "version": "0.2.0-beta.9",
+  "type": "module",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "node scripts/build.mjs",
+    "test": "python tests/run.py"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

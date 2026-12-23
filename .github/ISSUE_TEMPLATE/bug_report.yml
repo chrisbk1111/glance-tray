@@ -1,0 +1,39 @@
+name: Bug report / 문제 제보
+description: Something doesn't work as expected. / 생각대로 되지 않는 것이 있을 때
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        English or Korean, either is fine. / 영어나 한국어로 편하게 적어 주세요.
+        Issues are public, so please blur personal information in screenshots. / 누구나 볼 수 있으니 화면 그림에서 개인 정보를 가려 주세요.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened? / 어떤 문제인가요?
+      description: What you did, what you expected, and what you saw instead. / 무엇을 했고, 어떻게 되길 바랐고, 실제로 어떻게 됐는지
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App version / 앱 버전
+      description: "Tray icon menu > About / 알림 영역 아이콘 메뉴 > 정보"
+      placeholder: 0.2.0-beta.9
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version / Windows 버전
+      description: "Press Win+R and run winver / Win+R을 누르고 winver 실행"
+      placeholder: Windows 11 25H2 (26200.1234)
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else? / 더 알려 줄 것
+      description: |
+        Display scale, number of monitors, the player or browser, other taskbar tools, a screenshot, or the troubleshooting log (%TEMP%\taskbar-status.log).
+        화면 배율, 모니터 수, 플레이어나 브라우저, 작업 표시줄을 바꾸는 다른 프로그램, 화면 그림, 문제 기록 파일

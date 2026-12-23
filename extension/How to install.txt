@@ -1,0 +1,47 @@
+Connecting your browser to Glance Tray
+======================================
+
+Once connected, every tab that plays sound gets its own card, and each tab has its own volume.
+To see download progress on Windows 10 as well, click the "Glance Tray" icon in your
+browser's extensions menu after installing, and allow access to downloads.
+The app is only told the overall progress of downloads running in normal (not private) windows.
+
+Don't delete or move this folder. The browser keeps reading the extension from here.
+
+
+Chrome, Edge, Brave, Vivaldi, Opera, Opera GX, Whale, Arc, Chromium
+-------------------------------------------------------------------
+1. Type chrome://extensions in the address bar.
+   (Most browsers turn this into edge://, opera:// and so on by themselves.)
+2. Turn on "Developer mode".
+3. Click "Load unpacked" and choose this folder.
+
+
+Firefox, Zen, Waterfox, LibreWolf, Floorp
+-----------------------------------------
+1. Type about:debugging#/runtime/this-firefox in the address bar.
+2. Click "Load Temporary Add-on" and choose manifest.json in this folder.
+3. In about:addons, open "Glance Tray", go to the Permissions tab and turn on
+   "Access your data for all websites".
+
+For now you need to repeat steps 1 and 2 every time you restart the browser.
+Once a version signed by Mozilla is available, you'll only have to install it once.
+
+
+What has been tested
+--------------------
+Tested: Chrome, Edge, Firefox, Zen
+Supported in code, not tested yet: Brave, Vivaldi, Opera, Opera GX, Whale, Arc, Chromium,
+  Waterfox, LibreWolf, Floorp, and the beta, developer, Canary and Nightly versions of these browsers
+Other browsers based on Chrome or Firefox can usually be connected in the same way.
+
+
+If you connected Taskbar Status (the old name) before
+-----------------------------------------------------
+The extension you already loaded keeps working. When you load this one in Firefox or Zen,
+remove the old "Taskbar Status Connector" from about:addons.
+
+
+Disconnecting
+-------------
+Remove the extension on your browser's extensions page.

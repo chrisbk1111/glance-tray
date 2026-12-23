@@ -1,0 +1,220 @@
+/* 탭마다 재생 상태를 모아 상태창 앱에 보내고, 앱이 시키는 일을 해당 탭에 전한다.
+   앱과는 네이티브 메시징으로만 이야기한다. 재생 정보를 인터넷으로 보내지 않는다. */
+'use strict';
+const api = globalThis.browser ?? chrome;
+const HOST = 'io.github.chrisbk1111.taskbarstatus';
+const TONE_SECONDS = 3;                 // 미디어 요소 없이 나는 소리는 이만큼 이어져야 목록에 올린다
+const frames = new Map();               // 탭 → Map(프레임 → { port, state, at })
+const info = new Map();                 // 탭 → { level, active(마지막으로 소리 난 시각), loudSince, art, icon(보낸 그림 주소) }
+let app = null, lastTry = 0, pushTimer = 0, idleTimer = 0;
+
+const about = id => { if (!info.has(id)) info.set(id, { level: 100, active: 0, loudSince: 0, art: '', icon: '' }); return info.get(id); };
+const store = api.storage.session;
+const levelKey = (id, host) => `level:${id}:${host}`;
+const hostOf = url => { try { return new URL(url).host; } catch { return ''; } };
+
+/* 웹 페이지는 page.js 흉내를 내어 무엇이든 보낼 수 있다. 값의 종류와 크기를 여기서 맞춘다.
+   반쪽만 남은 이모지는 바꿔 둔다. 그대로 보내면 앱이 메시지를 통째로 읽지 못한다. */
+const text = (v, max = 500) => typeof v === 'string' ? v.slice(0, max).toWellFormed() : '';
+const number = (v, max) => Number.isFinite(v) ? Math.max(0, Math.min(max, v)) : 0;
+function clean(s){
+  if (!s || typeof s !== 'object' || s.none) return { none: true };
+  if (s.tone) return { tone: true };
+  return {
+    playing: !!s.playing, silent: !!s.silent, canSeek: !!s.canSeek, prev: !!s.prev, next: !!s.next,
+    position: number(s.position, 1e7), duration: number(s.duration, 1e7), rate: number(s.rate, 16) || 1,
+    title: text(s.title), artist: text(s.artist), frame: text(s.frame), art: typeof s.art === 'string' ? s.art : ''
+  };
+}
+
+/* 그림 주소도 페이지가 정한다. 공유기나 이 PC의 다른 프로그램 주소를 적어도 대신 접속해 주지 않는다. */
+function isLocal(host){
+  if (host.startsWith('[')) return !/^\[[23]/.test(host);          // 인터넷의 IPv6 주소는 2나 3으로 시작한다
+  if (/^[\d.]+$/.test(host)){
+    const [a, b] = host.split('.').map(Number);
+    return a === 0 || a === 10 || a === 127 || a >= 224 || (a === 100 && b >= 64 && b < 128) || (a === 169 && b === 254)
+      || (a === 172 && b >= 16 && b < 32) || (a === 192 && b === 168);
+  }
+  return !host.includes('.') || /\.(local|localhost|internal|lan|home|arpa)\.?$/.test(host);
+}
+function mayFetch(url, page){
+  let u; try { u = new URL(url); } catch { return false; }
+  if (u.protocol === 'data:') return true;
+  return /^https?:$/.test(u.protocol) && (u.host === hostOf(page) || !isLocal(u.hostname));
+}
+
+/* ---------- 상태창 앱 ---------- */
+function connect(){
+  if (app || Date.now() - lastTry < 5000) return;
+  lastTry = Date.now();
+  try { app = api.runtime.connectNative(HOST); } catch { app = null; return; }
+  app.onMessage.addListener(onCommand);
+  app.onDisconnect.addListener(() => {
+    void api.runtime.lastError;         // 앱이 설치돼 있지 않으면 여기로 온다
+    app = null;
+    if (frames.size) setTimeout(() => { if (frames.size) push(); }, 5500);
+  });
+}
+function send(msg){ if (app){ try { app.postMessage(msg); } catch { app = null; } } }
+
+/* Windows 10의 작업 표시줄에서 빠지는 다운로드 진행률. 사용자가 확장 아이콘을 눌러 허용할 때만 읽는다. */
+let downloading = false, downloadTimer, downloadRevision = 0;
+async function refreshDownloads(){
+  const revision = ++downloadRevision;
+  clearTimeout(downloadTimer);
+  let items = [];
+  try {
+    if (api.downloads && await api.permissions.contains({ permissions: ['downloads'] })){
+      const active = await api.downloads.search({ state: 'in_progress', limit: 0 });
+      items = active.filter(item => !item.incognito);
+    }
+  } catch { /* 권한이 회수되면 표시를 지운다. */ }
+  if (revision !== downloadRevision) return;
+  const previous = downloading;
+  downloading = items.length > 0;
+  if (downloading){
+    // 파일명과 주소는 보내지 않는다. 바이트 수 변화는 onChanged가 알려주지 않는다.
+    const total = items.reduce((sum, item) => sum + item.totalBytes, 0);
+    const received = items.reduce((sum, item) => sum + item.bytesReceived, 0);
+    const progress = items.every(item => item.totalBytes > 0) ? Math.min(1, received / total) : null;
+    connect();
+    send({ type: 'download', active: { progress } });
+    downloadTimer = setTimeout(refreshDownloads, 750);
+  } else if (previous){
+    send({ type: 'download', active: null });
+    push();
+  }
+}
+function watchDownloads(){
+  if (!api.downloads) return;
+  api.downloads.onCreated.addListener(refreshDownloads);
+  api.downloads.onChanged.addListener(refreshDownloads);
+  refreshDownloads();
+}
+api.action.onClicked.addListener(async () => {
+  if (await api.permissions.request({ permissions: ['downloads'] })) watchDownloads();
+});
+api.permissions.onRemoved.addListener(refreshDownloads);
+watchDownloads();
+
+/* ---------- 페이지 ---------- */
+api.runtime.onConnect.addListener(port => {
+  const tab = port.sender?.tab?.id, frame = port.sender?.frameId ?? 0;
+  if (port.name !== 'media' || tab === undefined) return;
+  if (!frames.has(tab)) frames.set(tab, new Map());
+  frames.get(tab).set(frame, { port, state: { none: true }, at: Date.now() });
+  const host = hostOf(port.sender.tab.url);
+  Promise.resolve(store.get(levelKey(tab, host))).then(saved => {
+    const level = saved[levelKey(tab, host)] ?? 100;
+    about(tab).level = level; about(tab).host = host;
+    port.postMessage({ do: 'gain', value: level / 100 });
+    push();
+  }).catch(() => {});
+  port.onMessage.addListener(state => {
+    const f = frames.get(tab)?.get(frame);
+    if (f && f.port === port){ f.state = clean(state); f.at = Date.now(); push(); }
+  });
+  port.onDisconnect.addListener(() => {
+    void api.runtime.lastError;
+    if (frames.get(tab)?.get(frame)?.port === port) frames.get(tab).delete(frame);
+    if (!frames.get(tab)?.size) frames.delete(tab);
+    push();
+  });
+});
+api.tabs.onUpdated.addListener((id, change) => {
+  if (frames.has(id) && ('audible' in change || 'mutedInfo' in change || 'title' in change || 'url' in change || 'favIconUrl' in change)) push();
+});
+api.tabs.onRemoved.addListener(id => { frames.delete(id); info.delete(id); push(); });
+
+/* 탭 안에서 대표로 보여 줄 프레임: 소리 나는 것, 재생 중인 것, 긴 것 순서 */
+function best(id){
+  const rank = s => (s.playing ? 4 : 0) + (s.silent ? 0 : 2) + (s.duration > 0 ? 1 : 0);
+  return [...(frames.get(id)?.values() ?? [])].filter(f => !f.state.none && !f.state.tone)
+    .sort((a, b) => rank(b.state) - rank(a.state) || b.state.duration - a.state.duration)[0];
+}
+
+function push(){
+  if (pushTimer) return;
+  pushTimer = setTimeout(async () => {
+    pushTimer = 0;
+    const now = Date.now(), tabs = [];
+    let again = 0;
+    for (const id of [...frames.keys()]){
+      let tab; try { tab = await api.tabs.get(id); } catch { continue; }
+      const it = about(id), f = best(id), s = f?.state;
+      // 여기서 음소거하거나 0%로 줄이면 '소리 남' 표시도 꺼진다. 그때 카드를 빼면 다시 켤 수 없으니, 소리를 만들고 있는 동안은 남긴다.
+      const silenced = it.active && (tab.mutedInfo?.muted || it.level === 0) && [...frames.get(id).values()].some(f => f.state.tone);
+      if (tab.audible) it.loudSince ||= now; else if (!silenced) it.loudSince = 0;
+      const tone = !s && it.loudSince > 0;
+      if (tone && now - it.loudSince < TONE_SECONDS * 1000){ again = TONE_SECONDS * 1000; continue; }
+      if (tone || (s?.playing && tab.audible)) it.active = now;
+      if (!it.active || (!s && !tone)) continue;      // 소리가 난 적 없는 탭
+      tabs.push({
+        id, title: text(tab.title), url: text(tab.url, 4000), muted: !!tab.mutedInfo?.muted, level: it.level, active: it.active,
+        playing: s ? s.playing : true, position: s?.position || 0, duration: s?.duration || 0, rate: s?.rate || 1, at: f?.at || now,
+        canToggle: !!s, canSeek: !!s?.canSeek, prev: !!s?.prev, next: !!s?.next, name: s?.title || '', artist: s?.artist || '', frame: s?.frame || ''
+      });
+      const icon = tab.favIconUrl || '';
+      if (icon && icon !== it.icon){ it.icon = icon; sendPicture('icon', id, icon, tab.url); }
+      if (s && s.art !== it.art){ it.art = s.art; sendPicture('art', id, s.art, tab.url); }
+    }
+    // 목록에서 빠지면 앱도 그림을 버린다. 다시 나타날 때 새로 보낸다.
+    for (const [id, it] of info) if (!tabs.some(t => t.id === id)) it.art = it.icon = '';
+    if (tabs.length || app){ connect(); send({ type: 'tabs', tabs }); }
+    clearTimeout(idleTimer);
+    // 들을 것이 없으면 앱과의 연결도 끊어 둔다
+    if (!frames.size) idleTimer = setTimeout(() => { if (!frames.size && !downloading && app){ app.disconnect(); app = null; lastTry = 0; } }, 30000);
+    if (again) setTimeout(push, again);
+  }, 60);
+}
+
+/* 앨범 그림과 사이트 아이콘. 앱이 직접 인터넷에 접속하지 않도록 브라우저 캐시에서 꺼내 넘겨준다. */
+async function sendPicture(type, id, url, page){
+  let data = '';
+  try {
+    if (mayFetch(url, page)){
+      const blob = await (await fetch(url, { credentials: 'omit', cache: 'force-cache' })).blob();
+      let mime = blob.type.split(';')[0];
+      if (!mime.startsWith('image/')){ await createImageBitmap(blob); mime = 'image/png'; }   // 종류를 잘못 알려 주는 서버
+      if (blob.size < 600000){
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        let bin = ''; for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
+        data = `data:${mime};base64,${btoa(bin)}`;
+      }
+    }
+  } catch {}
+  if (info.get(id)?.[type] === url){ connect(); send({ type, id, data }); }
+}
+
+/* ---------- 앱이 시키는 일 ---------- */
+function onCommand(msg){
+  if (msg?.type === 'hello'){           // 앱이 (다시) 켜졌다: 처음부터 다시 보낸다
+    for (const it of info.values()) it.art = it.icon = '';
+    refreshDownloads();
+    push(); return;
+  }
+  const id = msg?.tab;
+  if (!frames.has(id)) return;
+  if (msg.do === 'volume'){
+    const it = about(id);
+    it.level = Math.max(0, Math.min(100, Math.round(msg.value)));
+    if (Number.isNaN(it.level)) it.level = 100;
+    store.set({ [levelKey(id, it.host)]: it.level });
+    for (const f of frames.get(id).values()) f.port.postMessage({ do: 'gain', value: it.level / 100 });
+    push();
+  } else if (msg.do === 'mute') api.tabs.update(id, { muted: !!msg.value });
+  else if (msg.do === 'close') api.tabs.remove(id);
+  else if (['toggle', 'pause', 'next', 'prev', 'seek'].includes(msg.do)) best(id)?.port.postMessage({ do: msg.do, value: msg.value });
+}
+
+/* 설치하기 전에 열어 둔 탭에도 넣는다 (Firefox는 스스로 넣는다. 두 번 들어가도 한 번만 돈다) */
+api.runtime.onInstalled.addListener(async () => {
+  for (const tab of await api.tabs.query({ url: ['http://*/*', 'https://*/*'] })){
+    if (tab.discarded) continue;
+    const target = { tabId: tab.id, allFrames: true };
+    try {
+      await api.scripting.executeScript({ target, files: ['bridge.js'] });
+      await api.scripting.executeScript({ target, files: ['page.js'], world: 'MAIN' });
+    } catch {}
+  }
+});

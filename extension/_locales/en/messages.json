@@ -1,0 +1,5 @@
+{
+  "name": { "message": "Glance Tray" },
+  "description": { "message": "Gives every tab that plays sound its own card in the Glance Tray app for Windows, with its own volume." },
+  "allowDownloads": { "message": "Show download progress on Windows 10" }
+}

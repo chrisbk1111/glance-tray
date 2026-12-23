@@ -1,0 +1,40 @@
+/* page.js(페이지 쪽)와 background.js(확장 프로그램 쪽) 사이를 잇는다.
+   미디어가 있는 페이지에서만 연결을 연다. 페이지가 닫히면 연결도 끊겨서 목록에서 빠진다. */
+(() => {
+  'use strict';
+  if (globalThis.taskbarStatusBridge) return;
+  globalThis.taskbarStatusBridge = true;
+  const api = globalThis.browser ?? chrome;
+  const OUT = 'taskbar-status:state', IN = 'taskbar-status:do';
+  let port = null, last = null, gain = 1;
+
+  const tell = msg => window.dispatchEvent(new CustomEvent(IN, { detail: JSON.stringify(msg) }));
+  function open(){
+    if (port) return;
+    try { port = api.runtime.connect({ name: 'media' }); }
+    catch { return; }   // 확장 프로그램이 새로 고쳐져 이 스크립트는 쓸모없어졌다
+    port.onMessage.addListener(msg => {
+      if (msg.do === 'gain') gain = msg.value;
+      tell(msg);
+    });
+    port.onDisconnect.addListener(() => {
+      void api.runtime.lastError;
+      port = null;
+      // 확장 프로그램이 쉬었다 깨어난 경우. 아직 미디어가 있으면 다시 잇는다.
+      setTimeout(() => { if (last && !last.none) send(last); }, 1000);
+    });
+  }
+  function send(state){
+    last = state;
+    if (state.none && !port) return;
+    open();
+    if (port) port.postMessage(state);
+  }
+  window.addEventListener(OUT, ev => {
+    let state; try { state = JSON.parse(ev.detail); } catch { return; }
+    if (!state || typeof state !== 'object') return;
+    if (state.gain !== gain) tell({ do: 'gain', value: gain });
+    send(state);
+  });
+  window.addEventListener('pageshow', ev => { if (ev.persisted && last) send(last); });
+})();

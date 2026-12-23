@@ -1,0 +1,67 @@
+{
+  "manifest_version": 3,
+  "name": "__MSG_name__",
+  "version": "0.1.6",
+  "default_locale": "en",
+  "action": { "default_title": "__MSG_allowDownloads__" },
+  "optional_permissions": ["downloads"],
+  "description": "__MSG_description__",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAj132d5dTKRkZO+0l1DG3u58M0RW7KIky48D4tcg+fO2IOdUZ5eHP5b7ghLzZVsZeOl64nveL3EMJMmdxLTuFvVPqO+x6Clou8qmTR6VZGKjkHUNc7ynhz+9KF9ZMkyyMDO+E0fBQuCoIWrhhx7R9B8E8JFm7D1MLEVLO5na+Gx596cRDAw1bBwH6mTCu29PGV8JwKT5I7kdlcbzytejLC1PmEU/AxdT0LepbH1CYW1gM5TTZKLyWyxa8gp7R8yD/rQ9DIaaNoY6k+KuEzxD6V2xGypJovRtmtTBnmxyi8wOQJy2FwXT/bTeemYrFeqdJDqHJsNwCvTYCKuWvJH0BBwIDAQAB",
+  "minimum_chrome_version": "121",
+  "permissions": [
+    "nativeMessaging",
+    "tabs",
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "scripts": [
+      "background.js"
+    ]
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "bridge.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true,
+      "match_origin_as_fallback": true
+    },
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "page.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true,
+      "match_origin_as_fallback": true,
+      "world": "MAIN"
+    }
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "taskbar-status@chrisbk1111.github.io",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {
+        "required": [
+          "browsingActivity",
+          "websiteContent",
+          "websiteActivity"
+        ]
+      }
+    }
+  }
+}
