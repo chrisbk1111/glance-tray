@@ -6,7 +6,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "extension"
-CODE = ["background.js", "bridge.js", "page.js", "_locales/en/messages.json", "_locales/ko/messages.json"]
+CODE = ["background.js", "bridge.js", "page.js", "welcome.html", "welcome.js", "icons/16.png", "icons/32.png", "icons/48.png", "icons/128.png",
+        "_locales/en/messages.json", "_locales/ko/messages.json"]
 
 
 def files():

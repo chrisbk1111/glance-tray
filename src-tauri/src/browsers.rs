@@ -128,6 +128,49 @@ fn gecko_folder(ini: &str) -> Option<PathBuf> {
     folder.components().all(|c| matches!(c, std::path::Component::Normal(_))).then_some(folder)
 }
 
+/* ---------- 설치된 브라우저 ---------- */
+
+pub struct Installed {
+    pub browser: Browser,
+    pub exe: PathBuf,
+    /// 아이콘을 찾을 때 쓰는 이름. Microsoft Store 앱이면 앱 ID, 아니면 실행 파일 경로
+    pub app: String,
+}
+
+/// 이 PC의 브라우저들. 이름이 같은 것은 하나만, 이름 순서로.
+pub fn installed() -> Vec<Installed> {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    let mut out: Vec<Installed> = Vec::new();
+    let mut add = |browser: Browser, exe: PathBuf, app: &str| {
+        if !out.iter().any(|o| o.browser.name == browser.name) {
+            out.push(Installed { browser, exe, app: app.into() });
+        }
+    };
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        for key in subkeys(root, CLIENTS) {
+            let Some(command) = text(root, &format!(r"{CLIENTS}\{key}\shell\open\command")) else { continue };
+            let exe = command_exe(&command);
+            // Internet Explorer는 확장 프로그램을 쓸 수 없다
+            if exe.to_ascii_lowercase().ends_with(r"\iexplore.exe") || !Path::new(exe).is_file() {
+                continue;
+            }
+            if let Some(b) = identify(exe) {
+                add(b, exe.into(), exe);
+            }
+        }
+    }
+    // Microsoft Store 앱은 위 목록에 없고, 대신 실행용 별명이 있다
+    let alias = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default().join(r"Microsoft\WindowsApps");
+    for (file, app) in [("firefox.exe", "Mozilla.Firefox_n80bbvh6b1yt2!App"), ("Arc.exe", "TheBrowserCompany.Arc_ttt1ap7aakyb4!Arc")] {
+        let exe = alias.join(file);
+        if let (Ok(_), Some(b)) = (exe.symlink_metadata(), identify(app)) {
+            add(b, exe, app);
+        }
+    }
+    out.sort_by(|a, b| a.browser.name.cmp(&b.browser.name));
+    out
+}
+
 /* ---------- 목록에 없는 브라우저 ---------- */
 
 const CLIENTS: &str = r"Software\Clients\StartMenuInternet";
@@ -191,6 +234,14 @@ fn text(root: HKEY, path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 이 PC에 있는 것을 읽기만 한다
+    #[test]
+    fn installed_browsers_can_be_started() {
+        let list = installed();
+        assert!(list.iter().all(|i| i.exe.symlink_metadata().is_ok() && !i.browser.name.is_empty() && !i.exe.ends_with("iexplore.exe")));
+        assert!(list.windows(2).all(|w| w[0].browser.name < w[1].browser.name));
+    }
 
     fn name(app: &str) -> Option<(String, bool)> {
         identify(app).map(|b| (b.name, b.gecko))

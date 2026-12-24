@@ -19,8 +19,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// extension/manifest.json의 key로 정해지는 Chrome·Edge용 id
-const CHROMIUM_IDS: [&str; 1] = ["bogibcdjmjjblmoaplpfjdlkgfcjfdog"];
+/// 폴더로 불러온 확장의 Chrome·Edge용 id. extension/manifest.json의 key로 정해진다. 스토어가 정한 id는 stores.json에 적는다.
+const FOLDER_ID: &str = "bogibcdjmjjblmoaplpfjdlkgfcjfdog";
 /// extension/manifest.json에서 온다(build.rs)
 const GECKO_ID: &str = env!("GECKO_ID");
 const MAX_FRAME: usize = 8 * 1024 * 1024;
@@ -240,6 +240,7 @@ impl Link {
         let Ok(out) = s.try_clone() else { return };
         let _ = out.set_write_timeout(Some(Duration::from_secs(1)));
         let browser = hello["browser"].as_str().unwrap_or_default().to_string();
+        remember(&browser);
         self.conns.lock().unwrap().insert(key, Conn { browser, old: hello["old"] == true, out, download: None, tabs: vec![], pictures: HashMap::new() });
         while let Some(body) = read_frame(&mut s, MAX_FRAME) {
             let Ok(mut msg) = serde_json::from_slice::<Value>(&body) else { continue };
@@ -265,6 +266,11 @@ impl Link {
             }
         }
         self.conns.lock().unwrap().remove(&key);
+    }
+
+    /// 지금 확장이 연결된 브라우저들의 이름
+    pub fn connected(&self) -> Vec<String> {
+        self.conns.lock().unwrap().values().filter_map(|c| Some(crate::browsers::identify(&c.browser)?.name)).collect()
     }
 
     /// 프로필마다 진행 중인 다운로드의 합계 하나. 크기를 모르면 진행률도 비운다.
@@ -354,29 +360,63 @@ fn token() -> String {
 
 /* ---------- 브라우저에 등록 ---------- */
 
-const FILES: [(&str, &str); 8] = [
-    ("_locales/en/messages.json", include_str!("../../extension/_locales/en/messages.json")),
-    ("_locales/ko/messages.json", include_str!("../../extension/_locales/ko/messages.json")),
-    ("manifest.json", include_str!("../../extension/manifest.json")),
-    ("background.js", include_str!("../../extension/background.js")),
-    ("bridge.js", include_str!("../../extension/bridge.js")),
-    ("page.js", include_str!("../../extension/page.js")),
-    ("설치 방법.txt", include_str!("../../extension/설치 방법.txt")),
-    ("How to install.txt", include_str!("../../extension/How to install.txt")),
+const FILES: [(&str, &[u8]); 14] = [
+    ("_locales/en/messages.json", include_bytes!("../../extension/_locales/en/messages.json")),
+    ("_locales/ko/messages.json", include_bytes!("../../extension/_locales/ko/messages.json")),
+    ("manifest.json", include_bytes!("../../extension/manifest.json")),
+    ("background.js", include_bytes!("../../extension/background.js")),
+    ("bridge.js", include_bytes!("../../extension/bridge.js")),
+    ("page.js", include_bytes!("../../extension/page.js")),
+    ("설치 방법.txt", include_bytes!("../../extension/설치 방법.txt")),
+    ("How to install.txt", include_bytes!("../../extension/How to install.txt")),
+    ("welcome.html", include_bytes!("../../extension/welcome.html")),
+    ("welcome.js", include_bytes!("../../extension/welcome.js")),
+    ("icons/16.png", include_bytes!("../../extension/icons/16.png")),
+    ("icons/32.png", include_bytes!("../../extension/icons/32.png")),
+    ("icons/48.png", include_bytes!("../../extension/icons/48.png")),
+    ("icons/128.png", include_bytes!("../../extension/icons/128.png")),
 ];
+
+/// 앱에 이어질 수 있는 Chromium 계열 확장의 id
+fn chromium_ids() -> Vec<String> {
+    let stores = ["chrome", "edge"].iter().filter_map(|s| crate::connect::store(s, "id"));
+    std::iter::once(FOLDER_ID.to_string()).chain(stores).collect()
+}
+
+/// 확장을 꺼내 놓는 폴더
+pub fn folder() -> Option<PathBuf> {
+    Some(dir()?.join("extension"))
+}
+
+/// 전에 확장이 연결된 적이 있는 브라우저들의 이름
+pub fn before() -> Vec<String> {
+    dir().and_then(|d| std::fs::read(d.join("connected.json")).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+fn remember(app: &str) {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock();
+    let (Some(dir), Some(b), mut names) = (dir(), crate::browsers::identify(app), before()) else { return };
+    if !names.contains(&b.name) {
+        names.push(b.name);
+        let _ = std::fs::write(dir.join("connected.json"), json!(names).to_string());
+    }
+}
 
 /// 이 id로 확장을 연결한 적이 있는지
 fn connected(id: &str) -> bool {
     dir_of(id).is_some_and(|d| d.join("host-chromium.json").exists())
 }
 
-/// 트레이 메뉴에서 연결을 고르면 부른다. 확장 폴더를 꺼내 놓고, 브라우저들이 이 exe를 찾을 수 있게 등록한다. 확장 폴더 경로를 돌려준다.
+/// 확장 폴더를 꺼내 놓고, 브라우저들이 이 exe를 찾을 수 있게 등록한다. 확장 폴더 경로를 돌려준다.
+/// 앱이 켜질 때마다 부른다. 그래야 스토어나 파일로 확장만 설치해도 바로 이어지고, 앱을 옮기거나 새 버전을 깔아도 맞는다.
 pub fn install() -> Option<PathBuf> {
-    let dir = dir()?;
-    let ext = dir.join("extension");
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock();
+    let (dir, ext) = (dir()?, folder()?);
     unpack(&ext).ok()?;
     let exe = std::env::current_exe().ok()?;
-    let origins: Vec<_> = CHROMIUM_IDS.iter().map(|id| format!("chrome-extension://{id}/")).collect();
+    let origins: Vec<_> = chromium_ids().iter().map(|id| format!("chrome-extension://{id}/")).collect();
     let register = |id: &str, prefix: &str, gecko_id: &str| -> Option<()> {
         let chromium = write_host(&dir, &format!("{prefix}host-chromium.json"), id, &exe, "allowed_origins", json!(origins))?;
         let gecko = write_host(&dir, &format!("{prefix}host-firefox.json"), id, &exe, "allowed_extensions", json!([gecko_id]))?;
@@ -398,13 +438,6 @@ fn unpack(ext: &Path) -> std::io::Result<()> {
         std::fs::write(path, body)?;
     }
     Ok(())
-}
-
-/// 한 번 등록한 뒤로는 앱이 켜질 때마다 새 버전의 파일과 위치로 맞춰 둔다
-pub fn refresh() {
-    if connected(APP_ID) || old::ids().iter().any(|id| connected(id)) {
-        install();
-    }
 }
 
 fn write_host(dir: &Path, file: &str, id: &str, exe: &Path, allow: &str, who: Value) -> Option<PathBuf> {
@@ -482,7 +515,7 @@ mod tests {
     #[test]
     fn extension_ids_match_manifest() {
         let manifest = FILES.iter().find(|f| f.0 == "manifest.json").unwrap().1;
-        let m: Value = serde_json::from_str(manifest).unwrap();
+        let m: Value = serde_json::from_slice(manifest).unwrap();
         assert_eq!(m["browser_specific_settings"]["gecko"]["id"], GECKO_ID);
         assert!(m["key"].as_str().is_some_and(|k| k.len() > 300));
     }
@@ -509,9 +542,13 @@ mod tests {
             }
         };
         clean();
-        // 연결한 적이 없으면 아무것도 등록하지 않는다
-        refresh();
-        assert!(!new.exists() && host("Mozilla", APP_ID).is_none());
+        // 앱을 처음 켜도 등록한다. 확장만 설치하면 바로 이어지게.
+        install().unwrap();
+        assert!(new.join("extension/manifest.json").exists() && host("Mozilla", OLD_ID).is_none());
+        // 폴더로 불러온 확장과 스토어에서 설치한 확장을 모두 받는다
+        for root in [r"Google\Chrome", r"Microsoft\Edge"] {
+            assert_eq!(host(root, APP_ID).unwrap()["allowed_origins"], json!([format!("chrome-extension://{FOLDER_ID}/"), "chrome-extension://ffkblppohckobpbckhmldkmknifgalgk/"]));
+        }
         // 예전 앱이 만들어 둔 것
         std::fs::create_dir_all(&old).unwrap();
         for f in ["host-chromium.json", "host-firefox.json", "link.json"] {
@@ -526,7 +563,7 @@ mod tests {
         let place: Vec<u16> = std::env::current_exe().unwrap().parent().unwrap().to_string_lossy().encode_utf16().chain([0]).collect();
         let owner = HSTRING::from(format!(r"{SOFTWARE}\tsblinkold\{}", crate::APP_NAME));
         unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &owner, None, REG_SZ.0, Some(place.as_ptr().cast()), (place.len() * 2) as u32) }.ok().unwrap();
-        refresh();
+        install().unwrap();
         let exe = json!(std::env::current_exe().unwrap());
         for root in [r"Google\Chrome", r"Microsoft\Edge", "Chromium", "Mozilla"] {
             for id in [APP_ID, OLD_ID, beta] {
@@ -582,7 +619,7 @@ mod tests {
             unpack(&ext).unwrap();
         }
         for (name, body) in FILES {
-            assert_eq!(std::fs::read_to_string(ext.join(name)).unwrap(), body);
+            assert_eq!(std::fs::read(ext.join(name)).unwrap(), body);
         }
         std::fs::remove_dir_all(&ext).unwrap();
     }

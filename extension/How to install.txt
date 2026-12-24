@@ -2,8 +2,8 @@ Connecting your browser to Glance Tray
 ======================================
 
 Once connected, every tab that plays sound gets its own card, and each tab has its own volume.
-To see download progress on Windows 10 as well, click the "Glance Tray" icon in your
-browser's extensions menu after installing, and allow access to downloads.
+To see download progress as well, click the "Glance Tray" icon in your browser's
+extensions menu after installing, and choose "Send download progress too" on the page that opens.
 The app is only told the overall progress of downloads running in normal (not private) windows.
 
 Don't delete or move this folder. The browser keeps reading the extension from here.
@@ -15,6 +15,7 @@ Chrome, Edge, Brave, Vivaldi, Opera, Opera GX, Whale, Arc, Chromium
    (Most browsers turn this into edge://, opera:// and so on by themselves.)
 2. Turn on "Developer mode".
 3. Click "Load unpacked" and choose this folder.
+4. On the page that opens, click "Agree and connect". Nothing is sent before that.
 
 
 Firefox, Zen, Waterfox, LibreWolf, Floorp
@@ -24,8 +25,9 @@ Firefox, Zen, Waterfox, LibreWolf, Floorp
 3. In about:addons, open "Glance Tray", go to the Permissions tab and turn on
    "Access your data for all websites".
 
-For now you need to repeat steps 1 and 2 every time you restart the browser.
-Once a version signed by Mozilla is available, you'll only have to install it once.
+This way you need to repeat steps 1 and 2 every time you restart the browser.
+To install it for good, right-click the app's icon in the notification area, choose
+"Connect a browser extension…", pick your browser and click "Install the extension".
 
 
 What has been tested

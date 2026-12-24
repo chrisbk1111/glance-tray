@@ -59,7 +59,7 @@ def build():
     for d in ("src", "extension"):
         shutil.copytree(ROOT / d, WORK / d, dirs_exist_ok=True)
     tauri = WORK / "src-tauri"
-    for d in ("src", "examples", "icons", "capabilities", "windows"):
+    for d in ("src", "examples", "icons", "capabilities", "windows", "signed"):
         shutil.copytree(ROOT / "src-tauri" / d, tauri / d, dirs_exist_ok=True)
     for f in ("LICENSE", "THIRD-PARTY-LICENSES.txt"):
         shutil.copy2(ROOT / f, tauri.parent)
@@ -82,6 +82,7 @@ def build():
     change("src/log.rs", '"taskbar-status.log"', '"gtprobe.log"')
     # 쓰는 사람의 브라우저를 열지 않고, 열려던 주소만 적는다
     change("src/about.rs", "fn browse(url: &str) {", f'fn browse(url: &str) {{\n    if true {{ return std::fs::write(std::env::temp_dir().join("{OPENED.name}"), url).unwrap() }}')
+    change("src/connect.rs", "arg: Option<&str>) -> bool {", f'arg: Option<&str>) -> bool {{\n    if true {{ return std::fs::write(std::env::temp_dir().join("{OPENED.name}"), format!("{{}}|{{}}", program.display(), arg.unwrap_or_default())).is_ok() }}')
     # 켜 둔 진짜 상태창의 브라우저 중계는 건드리지 않는다
     change("src/old.rs", "fn ours(exe: &str) -> bool {", f'fn ours(exe: &str) -> bool {{\n    if !exe.starts_with(r"{WORK}") {{ return false }}')
     # 진짜 색 설정 대신 시험용 자리를 읽고, 구형 작업 표시줄에서는 Windows 10인 것처럼 돈다
@@ -94,7 +95,7 @@ def build():
     # 미디어 기능이 없는 Windows(N 에디션)인 것처럼
     change("src/media.rs", "self.list = Manager::RequestAsync()", 'self.list = if std::env::var_os("GTPROBE_NO_MEDIA").is_some() { None } else { Manager::RequestAsync()')
     change("src/media.rs", "op.join()).ok();\n", "op.join()).ok() };\n")
-    change("src/lib.rs", "copy_cmd, about::about, about::open_page]", "copy_cmd, about::about, about::open_page, probe_menu, probe_click, probe_sleep]")
+    change("src/lib.rs", "connect::connect_icon, connect::connect_open]", "connect::connect_icon, connect::connect_open, probe_menu, probe_click, probe_sleep]")
     change("src/lib.rs", "#[cfg(test)]\nmod tests {", PROBE + "\n#[cfg(test)]\nmod tests {")
     left = [f.name for f in [*(tauri / "src").glob("*.rs"), tauri / "tauri.conf.json"] if any(id in f.read_text(encoding="utf-8") for id in REAL)]
     assert not left, left
@@ -1100,6 +1101,45 @@ def test_about_window(app):
         app.pill()
 
 
+def test_connect_window(app):
+    """앱을 켜기만 해도 브라우저에 등록되고, 메뉴로 연 창에 이 PC의 브라우저와 연결된 상태가 나온다."""
+    app = app()
+    app.shows(IDLE)
+    until(lambda: values(rf"{SOFTWARE}\Mozilla\NativeMessagingHosts\{ID}").get(""), "켜자마자 등록")
+    page = lambda js: app.look(js, "connect")
+    windows = lambda: [h for h in app.desk.windows([TEXT["connect"][0]]) if u.IsWindowVisible(h)]
+    app.ev("await __TAURI__.core.invoke('probe_click', { id: 'extension' })")
+    h = until(windows, "연결 창")
+    assert len(h) == 1
+    list = until(lambda: page("data && JSON.stringify(data)"), "브라우저 목록")
+    list = json.loads(list)
+    names = [b["name"] for b in list["browsers"]]
+    assert names and "Edge" in names and Path(list["folder"], "manifest.json").exists(), list
+    until(lambda: page("!!document.querySelector('.browser[data-name=Edge] .icon :is(img, canvas)')"), "Edge의 아이콘")
+    assert all(b["state"] == "off" for b in list["browsers"]), list
+    # 확장이 이어지면 창이 스스로 바뀌고, 끊긴 뒤에는 전에 연결한 것으로 남는다
+    state = lambda: page("data.browsers.find(b => b.name === 'Edge').state")
+    link = Extension(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
+    until(lambda: state() == "on" and page("!!document.querySelector('.browser.on[data-name=Edge]')"), "연결됨")
+    link.s.close()
+    until(lambda: state() == "before", "전에 연결함")
+    # 브라우저를 열 때 앱이 정한 실행 파일만 쓴다
+    ask = lambda name, what: app.ev(f"await __TAURI__.core.invoke('connect_open', {{ name: '{name}', what: '{what}' }})", "connect")
+    OPENED.unlink(missing_ok=True)
+    assert ask("Edge", "browser") is True and OPENED.read_text(encoding="utf-8").lower().endswith("msedge.exe|")
+    assert ask("Edge", "folder") is True and OPENED.read_text(encoding="utf-8") == f"explorer.exe|{list['folder']}"
+    OPENED.unlink()
+    assert ask("calc.exe", "browser") is False and ask("Edge", "file") is False and not OPENED.exists()
+    assert ask("Edge", "store") is True and OPENED.read_text(encoding="utf-8").endswith("msedge.exe|https://chromewebstore.google.com/detail/ffkblppohckobpbckhmldkmknifgalgk")
+    for fox in [b["name"] for b in list["browsers"] if b["gecko"]]:
+        assert ask(fox, "file") is True
+        file = Path(OPENED.read_text(encoding="utf-8").split("|")[1])
+        assert file.parent == LOCAL and file.read_bytes() == (ROOT / "src-tauri/signed/extension.xpi").read_bytes(), file
+    u.PostMessageW(W.HWND(h[0]), 0x10, 0, 0)
+    until(lambda: not windows(), "창을 닫음")
+    app.pill()
+
+
 def test_comes_back_after_explorer_restarts(app):
     app = app()
     app.pill()
@@ -1298,10 +1338,10 @@ def test_sleep_timer_leaves_hidden_apps_alone(app):
 
 class Extension:
     """브라우저 확장 프로그램인 척 link.json을 보고 앱에 붙는다"""
-    def __init__(self):
+    def __init__(self, browser=r"C:\test\browser.exe"):
         door = json.loads((LOCAL / "link.json").read_text())
         self.s = socket.create_connection(("127.0.0.1", door["port"]), 3)
-        self.send({"token": door["token"], "browser": r"C:\test\browser.exe"})
+        self.send({"token": door["token"], "browser": browser})
 
     def send(self, msg):
         body = json.dumps(msg).encode()
@@ -1509,7 +1549,7 @@ def version():
 
 
 TESTS = [test_classic_buttons_of_any_kind, test_classic_buttons_not_read_yet, test_text_follows_the_taskbar_color, test_long_titles_rest_while_out_of_sight, test_slides_quickly_and_smoothly, test_stays_put_while_the_taskbar_is_cloaked, test_follows_apps_opening_and_closing, test_sits_beside_the_tray, test_makes_room_for_argus, test_makes_room_for_every_kind_of_window, test_app_buttons_push_the_pill,
-         test_moves_with_an_auto_hiding_taskbar, test_open_list_follows_the_pill, test_second_launch_leaves_quietly, test_takes_over_from_the_old_app, test_takes_over_from_an_earlier_id, test_installer_can_close_every_copy, test_about_window, test_comes_back_after_explorer_restarts, test_waits_for_the_taskbar_at_sign_in,
+         test_moves_with_an_auto_hiding_taskbar, test_open_list_follows_the_pill, test_second_launch_leaves_quietly, test_takes_over_from_the_old_app, test_takes_over_from_an_earlier_id, test_installer_can_close_every_copy, test_about_window, test_connect_window, test_comes_back_after_explorer_restarts, test_waits_for_the_taskbar_at_sign_in,
          test_broken_settings_file, test_saved_place_on_the_screen, test_hides_when_nothing_plays, test_browser_disconnects_and_returns, test_without_windows_media, test_real_player, test_two_players_of_one_app,
          test_frozen_player_does_not_stop_others, test_log_is_opt_in,
          test_page_cannot_reach_out, test_language_from_the_menu, test_hide_and_show_again, test_sleep_timer, test_sleep_timer_leaves_hidden_apps_alone]

@@ -1,6 +1,6 @@
 [package]
 name = "taskbar-status"
-version = "0.2.0-beta.10"
+version = "0.2.0-beta.13"
 description = "Glance Tray"
 authors = ["chrisbk1111"]
 license = "MIT"

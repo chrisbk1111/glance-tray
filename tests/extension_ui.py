@@ -1,4 +1,5 @@
 """브라우저 확장 프로그램 시험. 진짜 확장 API와 상태창 앱 대신 흉내를 넣고, 소리는 내지 않는다."""
+import base64
 from pathlib import Path
 from _browser import main
 
@@ -6,17 +7,19 @@ EXT = Path(__file__).resolve().parents[1] / "extension"
 BLANK = (EXT / "manifest.json").as_uri()      # 아무 페이지나 하나 열면 된다
 FAKE = """
 window.app = null; window.toApp = []; window.dials = 0; window.fetched = []; window.stored = {}; window.updated = []; window.removed = [];
+window.kept = window.kept ?? { agreed: true }; window.opened = []; window.scheme = window.scheme ?? 'chrome-extension';
 window.tabsNow = {};
 const hub = () => { const fns = []; return { addListener: f => fns.push(f), fire: (...a) => fns.forEach(f => f(...a)) }; };
-window.on = { connect: hub(), updated: hub(), removed: hub() };
+window.on = { connect: hub(), updated: hub(), removed: hub(), installed: hub(), clicked: hub(), kept: hub(), granted: hub() };
 window.chrome = {
-  runtime: { onConnect: on.connect, onInstalled: hub(), lastError: undefined, connectNative(){
+  runtime: { onConnect: on.connect, onInstalled: on.installed, getURL: p => scheme + '://id/' + p, lastError: undefined, connectNative(){
     dials++; const p = { onMessage: hub(), onDisconnect: hub(), postMessage: m => toApp.push(structuredClone(m)), disconnect(){ window.app = null; } };
     window.app = p; return p; } },
-  storage: { session: { get: async k => k in stored ? { [k]: stored[k] } : {}, set: async o => { Object.assign(stored, o); } } },
+  storage: { session: { get: async k => k in stored ? { [k]: stored[k] } : {}, set: async o => { Object.assign(stored, o); } },
+    local: { get: async k => k in kept ? { [k]: kept[k] } : {}, set: async o => { const was = { ...kept }; Object.assign(kept, o); for (const k in o) on.kept.fire({ [k]: { oldValue: was[k], newValue: o[k] } }, 'local'); } }, onChanged: on.kept },
   tabs: { get: async id => { if (!tabsNow[id]) throw new Error('no tab'); return tabsNow[id]; }, update: (id, c) => updated.push([id, c]), remove: id => removed.push(id),
-    query: async () => [], onUpdated: on.updated, onRemoved: on.removed },
-  action: { onClicked: hub() }, permissions: { contains: async () => false, request: async () => false, onRemoved: hub() }, scripting: { executeScript: async () => {} },
+    query: async () => [], create: async o => { opened.push(o.url); }, onUpdated: on.updated, onRemoved: on.removed },
+  action: { onClicked: on.clicked }, permissions: { contains: async () => false, request: async () => false, onRemoved: hub(), onAdded: on.granted }, scripting: { executeScript: async () => {} },
 };
 window.fetch = async url => { fetched.push(url); return { blob: async () => new Blob([new Uint8Array([1,2,3])], { type:'image/png' }) }; };
 /* 웹 페이지 하나가 연결한다 */
@@ -28,12 +31,12 @@ window.last = () => toApp.filter(m => m.type === 'tabs').at(-1)?.tabs;
 """
 
 
-def background(browser):
+def background(browser, before=""):
     page = browser.new_page(viewport={"width": 300, "height": 200})
     page.errors = []
     page.on("pageerror", lambda e: page.errors.append(str(e)))
     page.goto(BLANK)
-    page.evaluate("s => (0, eval)(s)", FAKE + "\n;(() => {" + (EXT / "background.js").read_text(encoding="utf-8") + "})();")
+    page.evaluate("s => (0, eval)(s)", before + FAKE + "\n;(() => {" + (EXT / "background.js").read_text(encoding="utf-8") + "})();")
     return page
 
 
@@ -49,6 +52,84 @@ def test_each_tab_gets_its_own_card_and_commands(browser):
     assert page.evaluate("b.got.map(m => [m.do, m.value ?? null])") == [["gain", 1], ["gain", .3], ["next", None], ["pause", None]]
     assert page.evaluate("[a.got.length, updated, removed, Object.values(stored)]") == [1, [[1, {"muted": True}]], [2], [30]]
     assert not page.errors, page.errors
+
+
+def test_nothing_is_sent_before_the_user_agrees(browser):
+    """Chrome 웹 스토어: 무엇을 어디에 쓰는지 보여 주고 동의를 받기 전에는 모으지도 보내지도 않는다"""
+    page = background(browser, "window.kept = {};")
+    page.evaluate("() => { on.installed.fire({reason:'install'}); window.a = page(1); a.onMessage.fire(playing()); on.updated.fire(1, {title:'x'}); }")
+    page.wait_for_timeout(300)
+    assert page.evaluate("[dials, toApp, fetched, opened]") == [0, [], [], ["chrome-extension://id/welcome.html"]]
+    # 동의하면 열려 있던 탭도 바로 나온다. 페이지는 음량을 받으면 지금 상태를 다시 알린다.
+    page.evaluate("() => { a.got.length = 0; return chrome.storage.local.set({agreed:true}); }")
+    page.wait_for_timeout(100)
+    assert page.evaluate("a.got") == [{"do": "gain", "value": 1}]
+    page.evaluate("() => a.onMessage.fire(playing({title:'이제'}))")
+    page.wait_for_timeout(200)
+    assert page.evaluate("[dials, last().map(t => t.name)]") == [1, ["이제"]]
+    # 그만 보내기로 하면 카드를 치우고 연결을 끊는다
+    page.evaluate("() => chrome.storage.local.set({agreed:false})")
+    page.wait_for_timeout(200)
+    assert page.evaluate("[app, last()]") == [None, []]
+    page.evaluate("() => { toApp.length = 0; a.onMessage.fire(playing({title:'몰래'})); on.updated.fire(1, {title:'y'}); }")
+    page.wait_for_timeout(300)
+    assert page.evaluate("[app, dials, toApp]") == [None, 1, []]
+    assert not page.errors, page.errors
+
+
+def test_the_welcome_page_opens_only_when_needed(browser):
+    page = background(browser)
+    page.evaluate("() => { on.installed.fire({reason:'update'}); on.installed.fire({reason:'chrome_update'}); }")
+    page.wait_for_timeout(100)
+    assert page.evaluate("opened") == [], "이미 동의한 사람에게는 다시 묻지 않는다"
+    page.evaluate("() => on.clicked.fire()")
+    assert page.evaluate("opened") == ["chrome-extension://id/welcome.html"], "아이콘을 누르면 언제든 다시 볼 수 있다"
+    # 동의 화면이 없던 버전에서 올라온 사람에게는 한 번 묻는다
+    page = background(browser, "window.kept = {};")
+    page.evaluate("() => { on.installed.fire({reason:'chrome_update'}); }")
+    page.wait_for_timeout(100)
+    assert page.evaluate("opened") == []
+    page.evaluate("() => { on.installed.fire({reason:'update'}); }")
+    page.wait_for_timeout(100)
+    assert len(page.evaluate("opened")) == 1
+    # Firefox는 설치할 때 브라우저가 같은 내용을 보여 주고 동의를 받는다
+    page = background(browser, "window.kept = {}; window.scheme = 'moz-extension';")
+    page.evaluate("() => { on.installed.fire({reason:'install'}); page(1).onMessage.fire(playing()); }")
+    page.wait_for_timeout(200)
+    assert page.evaluate("[opened, last().length]") == [[], 1]
+    assert not page.errors, page.errors
+
+
+def welcome(browser, lang="ko", before="", scheme="light"):
+    page = browser.new_page(viewport={"width": 1280, "height": 1000}, color_scheme=scheme)
+    page.errors = []
+    page.on("pageerror", lambda e: page.errors.append(str(e)))
+    words = (EXT / f"_locales/{lang}/messages.json").read_text(encoding="utf-8")
+    page.add_init_script(f"{before} {FAKE}\nconst words = {words}; chrome.i18n = {{ getMessage: k => words[k]?.message ?? '', getUILanguage: () => '{lang}' }};")
+    page.goto((EXT / "welcome.html").as_uri())
+    page.wait_for_function("document.body.dataset.ready")
+    return page
+
+
+def test_welcome_page(browser):
+    for lang in ("ko", "en"):
+        page = welcome(browser, lang, "window.kept = {};")
+        assert page.evaluate("[...document.querySelectorAll('[data-i18n]')].filter(e => !e.textContent.trim()).length") == 0, "빠진 문구"
+        assert page.locator("#agree").is_visible() and page.locator("#using").is_hidden()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        # 동의는 버튼을 눌러야만 된다
+        assert page.evaluate("kept") == {}
+        page.locator("#agree").click()
+        page.wait_for_selector("#using")
+        assert page.evaluate("kept") == {"agreed": True} and page.locator("#agree").is_hidden()
+        page.locator("#stop").click()
+        page.wait_for_selector("#agree")
+        assert page.evaluate("kept") == {"agreed": False}
+        assert not page.errors, page.errors
+        page.close()
+    # Firefox에서는 브라우저가 이미 물었다
+    page = welcome(browser, "en", "window.kept = {}; window.scheme = 'moz-extension';")
+    assert page.locator("#agree").is_hidden() and page.locator("#stop").is_hidden() and page.locator("#using").is_visible()
 
 
 def test_odd_values_from_a_page_are_cleaned(browser):
@@ -162,7 +243,153 @@ def test_pause_never_starts_anything(browser):
     assert page.evaluate("[asked, el.paused]") == [1, True]
 
 
-TESTS = [test_each_tab_gets_its_own_card_and_commands, test_odd_values_from_a_page_are_cleaned, test_pictures_are_not_fetched_from_the_home_network,
-         test_everything_is_sent_again_when_the_app_restarts, test_page_volume_is_a_multiplier, test_pause_never_starts_anything]
+def serve(page, html):
+    """인터넷 대신 이 내용을 준다. 주소가 www.youtube.com이어야 도는 부분을 시험하려고 쓴다."""
+    if hasattr(page, "route"):
+        page.route("**/*", lambda r: r.fulfill(status=200, content_type="text/html; charset=utf-8", body=html))
+        return
+    old = page.event
+
+    def event(method, p):
+        if method == "Fetch.requestPaused":
+            page.send("Fetch.fulfillRequest", {"requestId": p["requestId"], "responseCode": 200, "body": base64.b64encode(html.encode()).decode(),
+                                               "responseHeaders": [{"name": "content-type", "value": "text/html; charset=utf-8"}]})
+        old(method, p)
+    page.event = event
+    page.send("Fetch.enable")
+
+
+def youtube(browser, path, html):
+    page = browser.new_page(viewport={"width": 900, "height": 600})
+    page.errors = []
+    page.on("pageerror", lambda e: page.errors.append(str(e)))
+    serve(page, "<!doctype html><body>" + html)
+    page.add_init_script(PAGE_WORLD + (EXT / "page.js").read_text(encoding="utf-8"))
+    page.goto("https://www.youtube.com" + path)
+    page.mouse.click(5, 5)                       # 브라우저는 사람이 누른 적 없는 페이지의 재생을 막는다
+    return page
+
+
+# 진짜 유튜브에서 본 구조(2026-12). 이전·다음을 미디어 키로 등록하지 않고, 첫 쇼츠에서는 이전 버튼에 aria-hidden이 붙는다.
+SHORTS = """
+<div id="movie_player"><video id="long" muted></video></div>
+<div id="shorts-player" style="width:300px;height:400px"><video muted loop></video></div>
+<div id="navigation-button-up" aria-hidden=""><button>이전</button></div><div id="navigation-button-down"><button>다음</button></div>
+<script>
+  const list = ['a', 'b', 'c'], v = document.querySelector('#shorts-player video'), up = document.querySelector('#navigation-button-up'), down = document.querySelector('#navigation-button-down');
+  let at = 0; window.lost = 0; window.clicks = []; window.asked = [];
+  function show(i){ at = i; history.replaceState(null, '', '/shorts/' + list[i]); at ? up.removeAttribute('aria-hidden') : up.setAttribute('aria-hidden', ''); v.src = wav(20 + i); v.play().catch(() => {}); }
+  const go = d => { clicks.push(d); if (lost > 0){ lost--; return; } if (list[at + d]) setTimeout(show, 50, at + d); };
+  up.firstChild.onclick = () => go(-1); down.firstChild.onclick = () => go(1);
+  window.begin = () => { long.src = wav(600); show(0); };
+  navigator.mediaSession.setActionHandler('play', () => { asked.push('play'); v.play(); });
+  navigator.mediaSession.setActionHandler('pause', () => { asked.push('pause'); if (!window.deaf) v.pause(); });
+</script>"""
+SHORT = "document.querySelector('#shorts-player video')"
+
+
+def test_youtube_shorts_buttons(browser):
+    page = youtube(browser, "/shorts/a", SHORTS)
+    page.evaluate("begin()")
+    page.wait_for_function("states.at(-1)?.playing && states.at(-1).duration === 20")
+    assert page.evaluate("[states.at(-1).prev, states.at(-1).next]") == [False, True], "첫 쇼츠에는 이전이 없다"
+    # 멈춘 뒤에도 더 긴 다른 플레이어가 아니라 보고 있는 쇼츠를 가리킨다
+    page.evaluate("tell({do:'toggle'})")
+    page.wait_for_function("states.at(-1).playing === false")
+    page.wait_for_timeout(1200)
+    assert page.evaluate(f"[{SHORT}.paused, long.paused, states.at(-1).duration, asked]") == [True, True, 20, ["pause"]]
+    page.evaluate("tell({do:'toggle'})")
+    page.wait_for_function("states.at(-1).playing")
+    page.wait_for_timeout(1200)
+    assert page.evaluate(f"[{SHORT}.paused, long.paused, asked]") == [False, True, ["pause", "play"]]
+    page.evaluate("tell({do:'next'})")
+    page.wait_for_function("location.pathname === '/shorts/b' && states.at(-1).duration === 21 && states.at(-1).prev")
+    page.wait_for_timeout(1200)
+    assert page.evaluate("[location.pathname, clicks]") == ["/shorts/b", [1]], "한 번 누르면 하나만 넘긴다"
+    # 유튜브가 첫 클릭을 놓치는 일이 있다 (Firefox·Zen)
+    page.evaluate("() => { lost = 1; tell({do:'prev'}); }")
+    page.wait_for_function("location.pathname === '/shorts/a' && states.at(-1).prev === false")
+    page.wait_for_timeout(1200)
+    assert page.evaluate("[location.pathname, clicks]") == ["/shorts/a", [1, -1, -1]]
+    # 유튜브는 버튼을 영상보다 늦게 그리기도 한다
+    page.evaluate("() => down.remove()")
+    page.wait_for_function("states.at(-1).next === false", timeout=2500)
+    page.evaluate("() => document.body.append(down)")
+    page.wait_for_function("states.at(-1).next", timeout=2500)
+    assert not page.errors, page.errors
+
+
+def test_youtube_shorts_pause_is_checked(browser):
+    """새 쇼츠를 불러오는 사이에는 사이트의 정지가 헛돈다. 그래도 한 번 눌러 멈춰야 하고, 넘긴 뒤의 쇼츠까지 멈추면 안 된다."""
+    page = youtube(browser, "/shorts/a", SHORTS)
+    page.evaluate("begin()")
+    page.wait_for_function("states.at(-1)?.playing")
+    page.evaluate("() => { deaf = true; tell({do:'toggle'}); }")
+    page.wait_for_function(SHORT + ".paused", timeout=2000)
+    page.wait_for_timeout(1200)
+    assert page.evaluate(f"[{SHORT}.paused, asked]") == [True, ["pause"]]
+    # 아직 아무것도 받지 못한 쇼츠
+    page.evaluate("() => { deaf = false; asked.length = 0; v.src = wav(30); v.play().catch(() => {}); tell({do:'toggle'}); }")
+    page.wait_for_timeout(1500)
+    assert page.evaluate(SHORT + ".paused")
+    page.evaluate("() => { tell({do:'toggle'}); }")
+    page.wait_for_function("states.at(-1).playing")
+    page.evaluate("() => { tell({do:'toggle'}); show(2); }")
+    page.wait_for_timeout(1500)
+    assert page.evaluate("[location.pathname, states.at(-1).playing]") == ["/shorts/c", True]
+    assert not page.errors, page.errors
+
+
+WATCH = """
+<div id="movie_player"><video muted></video><a class="ytp-prev-button" aria-disabled="true">이전</a><a class="ytp-next-button" aria-disabled="false" style="display:none">다음</a></div>
+<script>
+  const v = document.querySelector('video'); window.clicks = 0;
+  const show = () => { v.src = wav(30); v.play().catch(() => {}); };
+  document.querySelector('.ytp-next-button').onclick = () => { clicks++; history.pushState(null, '', '/watch?v=n' + clicks); show(); };
+  window.begin = show; window.onpopstate = show;
+</script>"""
+
+
+def test_youtube_video_buttons(browser):
+    """재생목록이 아닌 영상: 유튜브는 이전·다음을 미디어 키로 등록하지 않는다"""
+    page = youtube(browser, "/watch?v=first", WATCH)
+    page.evaluate("begin()")
+    page.wait_for_function("states.at(-1)?.playing")
+    assert page.evaluate("[states.at(-1).prev, states.at(-1).next]") == [False, True], "이 탭에서 처음 본 영상이면 돌아갈 곳이 없다"
+    page.evaluate("tell({do:'prev'})")
+    page.wait_for_timeout(300)
+    assert page.evaluate("location.search") == "?v=first"
+    page.evaluate("tell({do:'next'})")
+    page.wait_for_function("location.search === '?v=n1' && states.at(-1).prev")
+    page.evaluate("tell({do:'prev'})")
+    page.wait_for_function("location.search === '?v=first' && !states.at(-1).prev")
+    # 바로 앞에 본 것이 영상이 아니면 돌아가지 않는다
+    page.evaluate("() => { history.pushState(null, '', '/results?search_query=x'); history.pushState(null, '', '/watch?v=other'); begin(); }")
+    page.wait_for_timeout(400)
+    assert page.evaluate("[states.at(-1).prev, states.at(-1).next]") == [False, True]
+    # 재생목록처럼 사이트가 등록한 것이 있으면 그것만 쓴다
+    page.evaluate("() => { window.asked = []; clicks = 0; for (const n of ['nexttrack', 'previoustrack']) navigator.mediaSession.setActionHandler(n, () => asked.push(n)); tell({do:'next'}); tell({do:'prev'}); }")
+    page.wait_for_timeout(300)
+    assert page.evaluate("[asked, clicks, location.search, states.at(-1).prev, states.at(-1).next]") == [["nexttrack", "previoustrack"], 0, "?v=other", True, True]
+    assert not page.errors, page.errors
+
+
+def test_other_sites_keep_their_buttons(browser):
+    page = browser.new_page(viewport={"width": 300, "height": 200})
+    serve(page, "<!doctype html><body>" + WATCH)
+    page.add_init_script(PAGE_WORLD + (EXT / "page.js").read_text(encoding="utf-8"))
+    page.goto("https://video.example.com/watch?v=first")
+    page.mouse.click(5, 5)
+    page.evaluate("begin()")
+    page.wait_for_function("states.at(-1)?.playing")
+    page.evaluate("tell({do:'next'})")
+    page.wait_for_timeout(300)
+    assert page.evaluate("[states.at(-1).prev, states.at(-1).next, clicks]") == [False, False, 0]
+
+
+TESTS = [test_each_tab_gets_its_own_card_and_commands, test_nothing_is_sent_before_the_user_agrees,
+         test_the_welcome_page_opens_only_when_needed, test_welcome_page, test_odd_values_from_a_page_are_cleaned, test_pictures_are_not_fetched_from_the_home_network,
+         test_everything_is_sent_again_when_the_app_restarts, test_page_volume_is_a_multiplier, test_pause_never_starts_anything,
+         test_youtube_shorts_buttons, test_youtube_shorts_pause_is_checked, test_youtube_video_buttons, test_other_sites_keep_their_buttons]
 if __name__ == "__main__":
     main(TESTS)

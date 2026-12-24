@@ -19,7 +19,7 @@ body:
     attributes:
       label: App version / 앱 버전
       description: "Tray icon menu > About / 알림 영역 아이콘 메뉴 > 정보"
-      placeholder: 0.2.0-beta.10
+      placeholder: 0.2.0-beta.11
     validations:
       required: true
   - type: input

@@ -648,7 +648,7 @@ function jobText(t){
       : t.done == null ? tr(t.paused ? 'state.paused' : 'state.running') : t.paused ? tr('state.paused-at', { pct }) : tl ? `${pct}%, ${tl}` : `${pct}%` };
 }
 
-/* 쓸 수 없는 이전·재생·다음 버튼은 흐리게 (확장 프로그램이 알려 준 탭만 안다) */
+/* 쓸 수 없는 이전·재생·다음 버튼은 흐리게 (브라우저 카드만 안다) */
 function renderButtons(m, e, force){
   const key = String(m.buttons || '');
   if (!force && e.buttons === key) return;

@@ -13,5 +13,11 @@ fn main() {
     ] {
         println!("cargo:rustc-env={name}={}", value.as_str().unwrap_or_else(|| panic!("{name}")));
     }
+    // Mozilla가 서명한 확장 파일이 있으면 앱에 넣는다 (connect.rs)
+    println!("cargo:rustc-check-cfg=cfg(signed_xpi)");
+    println!("cargo:rerun-if-changed=signed");
+    if std::path::Path::new("signed/extension.xpi").exists() {
+        println!("cargo:rustc-cfg=signed_xpi");
+    }
     tauri_build::build()
 }

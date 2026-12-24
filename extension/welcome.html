@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Glance Tray</title>
+<link rel="icon" href="icons/32.png">
+<style>
+  :root { color-scheme: light dark; --bg: #fff; --text: #1b1d22; --soft: #5a6070; --line: #d5d9e2; --blue: #2f5fe0; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #1b1d22; --text: #eceef2; --soft: #a3a9b8; --line: #434855; --blue: #86a8ff; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 56px 24px; background: var(--bg); color: var(--text); font: 16px/1.6 "Segoe UI Variable Text", "Segoe UI", "Malgun Gothic", system-ui, sans-serif; word-break: keep-all; overflow-wrap: anywhere; }
+  main { max-width: 620px; margin: 0 auto; }
+  img { display: block; width: 56px; height: 56px; margin: 0 0 20px -5px; }
+  h1 { margin: 0 0 8px; font-size: 28px; line-height: 1.3; text-wrap: balance; }
+  h2 { margin: 28px 0 6px; font-size: 16px; }
+  p { margin: 0; }
+  ul, ol { margin: 0; padding-left: 22px; }
+  li { margin: 3px 0; }
+  a { color: var(--blue); }
+  .soft { color: var(--soft); }
+  .act { margin: 32px 0 10px; }
+  button { padding: 9px 18px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+  button:hover { border-color: var(--soft); }
+  #agree { border-color: transparent; background: #2f5fe0; color: #fff; font-weight: 600; }
+  #agree:hover { background: #264fc0; }
+  :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+  #downloads button { margin-top: 10px; }
+  #off { margin-top: 32px; padding-top: 20px; border-top: 1px solid var(--line); }
+  #off button { margin-bottom: 8px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <img src="icons/128.png" alt="">
+  <div id="asking" hidden>
+    <h1 data-i18n="askTitle"></h1>
+    <p data-i18n="askLead"></p>
+  </div>
+  <div id="using" hidden>
+    <h1 data-i18n="onTitle"></h1>
+    <h2 data-i18n="stepsHead"></h2>
+    <ol>
+      <li><span data-i18n="stepApp"></span> <a href="https://github.com/chrisbk1111/glance-tray/releases" target="_blank" rel="noopener" data-i18n="getApp"></a></li>
+      <li data-i18n="stepRun"></li>
+      <li data-i18n="stepPlay"></li>
+    </ol>
+  </div>
+
+  <h2 data-i18n="sendsHead"></h2>
+  <ul>
+    <li data-i18n="sendsTab"></li>
+    <li data-i18n="sendsMedia"></li>
+    <li data-i18n="sendsState"></li>
+  </ul>
+  <h2 data-i18n="whereHead"></h2>
+  <ul>
+    <li data-i18n="whereApp"></li>
+    <li data-i18n="whereKept"></li>
+    <li data-i18n="wherePictures"></li>
+  </ul>
+
+  <div id="consent" hidden>
+    <p class="act"><button id="agree" data-i18n="agree"></button></p>
+    <p class="soft" data-i18n="agreeNote"></p>
+  </div>
+  <div id="downloads" hidden>
+    <h2 data-i18n="downloadsHead"></h2>
+    <p data-i18n="downloadsWhat"></p>
+    <button id="allow" data-i18n="downloadsAllow"></button>
+    <p id="allowed" class="soft" data-i18n="downloadsOn" hidden></p>
+  </div>
+  <div id="off" hidden>
+    <button id="stop" data-i18n="stop"></button>
+    <p class="soft" data-i18n="stopNote"></p>
+  </div>
+</main>
+<script src="welcome.js"></script>
+</body>
+</html>

@@ -11,37 +11,41 @@ pub fn title() -> String {
     tr("about").replace("{app}", APP_NAME)
 }
 
-/// 이미 열려 있으면 그 창을 앞으로 가져온다
 pub fn open(app: &AppHandle) {
+    show(app, LABEL, "about.html", title(), (340.0, 330.0));
+}
+
+/// 메뉴에서 여는 작은 창 하나 (연결 창도 쓴다). 이미 열려 있으면 그 창을 앞으로 가져온다.
+pub fn show(app: &AppHandle, label: &'static str, file: &'static str, title: String, (w, h): (f64, f64)) {
     // 메뉴를 누른 자리(창을 돌보는 스레드)에서 만들면 서로 기다리다 멈춘다
     let app = app.clone();
     crate::spawn("about", move || {
         // 만드는 동안 또 눌러도 창이 둘 생기지 않게 차례로 한다
         static ONE: Mutex<()> = Mutex::new(());
         let _one = ONE.lock();
-        if let Some(w) = app.get_webview_window(LABEL) {
+        if let Some(w) = app.get_webview_window(label) {
             let _ = w.unminimize();
             let _ = w.set_focus();
             return;
         }
-        let made = WebviewWindowBuilder::new(&app, LABEL, WebviewUrl::App("about.html".into()))
-            .title(title())
-            .inner_size(340.0, 330.0)
+        let made = WebviewWindowBuilder::new(&app, label, WebviewUrl::App(file.into()))
+            .title(title)
+            .inner_size(w, h)
             .center()
             .resizable(false)
             .maximizable(false)
             .minimizable(false)
             .visible(false)
             // 다 그린 뒤에 보여 준다. 하얀 창이 번쩍이지 않게.
-            .on_page_load(|w, page| {
-                if page.event() == PageLoadEvent::Finished && page.url().path().ends_with("about.html") {
+            .on_page_load(move |w, page| {
+                if page.event() == PageLoadEvent::Finished && page.url().path().ends_with(file) {
                     let _ = w.show();
                     let _ = w.set_focus();
                 }
             })
             .build();
         if let Err(e) = made {
-            crate::log::log(&format!("about: {e}"));
+            crate::log::log(&format!("{label}: {e}"));
         }
     });
 }

@@ -46,13 +46,16 @@ The menu also lets you choose what happens when a new task starts, whether the w
 The panel's **Close** button closes that tab or window the normal way, so check for unsaved work first. **Cancel** on a file copy may take effect without asking, and files that were already copied may stay.
 
 ## Browser extension (optional)
-The app works without it, but then the volume applies to every tab in that browser. Choose **Connect a browser extension…** in the menu to open a folder, and follow `How to install.txt` inside.
+The app works without it, but then the volume applies to every tab in that browser. Choose **Connect a browser extension…** in the menu to see the browsers on your PC. Pick one and click **Install the extension**. The window also shows whether that browser is connected.
 
 - Tested with Chrome, Edge, Firefox and Zen. Brave, Vivaldi, Opera, Whale, Arc and others are supported in code but haven't been tested.
-- It isn't in any store, so you have to load it in developer mode. Firefox and Zen need it loaded again each time the browser starts.
-- It asks for access to all sites so it can find the tabs that are playing sound.
+- Chrome, Edge and other Chromium browsers install it from the [Chrome Web Store](https://chromewebstore.google.com/detail/ffkblppohckobpbckhmldkmknifgalgk). If that page doesn't open, it is still being reviewed. Until then the same window shows how to load the extension by hand.
+- Firefox and Zen install a copy signed by Mozilla that comes with the app.
+- It asks for access to all sites so it can find the tabs that are playing sound. In Chrome, Edge and other Chromium browsers it sends nothing to the app until you agree on the page that opens after installing.
 
 ## Privacy
+The full text is in the [privacy policy](PRIVACY.md).
+
 - There is no server, account, analytics or automatic update. Nothing about what you play or how you use the app is sent to the developer or anyone else. What the extension finds is only passed to the app on this PC.
 - The extension downloads album art and site icons from the addresses the pages give, so they can be shown. The websites that host those pictures see a normal picture request, without cookies.
 - The interface is drawn with Microsoft's WebView2. This app doesn't control what WebView2 itself exchanges with Microsoft.
@@ -66,6 +69,7 @@ The app works without it, but then the volume applies to every tab in that brows
 - It can't detect things another program draws inside the taskbar without a window (some Windhawk mods), or on a see-through window that covers more than half of the taskbar, so it may overlap them. Try Nudge left / Nudge right or "On screen".
 - Windows has no official way to put something like this in the taskbar. An update to Windows may hide the widget or stop it from reading progress.
 - A file copy that ends very quickly may disappear without showing "Done".
+- On YouTube, Previous and Next work only in playlists unless you connect the extension. With it, a Short can be skipped only while its tab is in view.
 - In Firefox and Zen without the extension, heavy pages that never stop changing may use more CPU in the browser.
 
 ## If something goes wrong

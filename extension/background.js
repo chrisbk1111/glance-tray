@@ -8,6 +8,17 @@ const frames = new Map();               // 탭 → Map(프레임 → { port, sta
 const info = new Map();                 // 탭 → { level, active(마지막으로 소리 난 시각), loudSince, art, icon(보낸 그림 주소) }
 let app = null, lastTry = 0, pushTimer = 0, idleTimer = 0;
 
+/* 동의하기 전에는 탭 정보를 모으지도, 앱에 보내지도 않는다. 동의는 welcome.html에서 받는다.
+   Firefox는 설치할 때 브라우저가 manifest의 data_collection_permissions를 보여 주고 직접 동의를 받는다. */
+const asks = !api.runtime.getURL('').startsWith('moz-extension:');
+let agreed = !asks;
+const ready = asks ? api.storage.local.get('agreed').then(o => { if (o.agreed === true) agree(); }, () => {}) : Promise.resolve();
+api.storage.onChanged.addListener((change, area) => {
+  if (!asks || area !== 'local' || !change.agreed) return;
+  if (change.agreed.newValue === true){ agree(); greet(); } else withdraw();
+});
+const openWelcome = () => api.tabs.create({ url: api.runtime.getURL('welcome.html') });
+
 const about = id => { if (!info.has(id)) info.set(id, { level: 100, active: 0, loudSince: 0, art: '', icon: '' }); return info.get(id); };
 const store = api.storage.session;
 const levelKey = (id, host) => `level:${id}:${host}`;
@@ -44,8 +55,30 @@ function mayFetch(url, page){
 }
 
 /* ---------- 상태창 앱 ---------- */
+function agree(){
+  if (agreed) return;
+  agreed = true;
+  lastTry = 0;
+  // 페이지는 음량을 받으면 지금 상태를 다시 알린다
+  for (const [id, list] of frames) for (const f of list.values()) f.port.postMessage({ do: 'gain', value: about(id).level / 100 });
+  refreshDownloads();
+  push();
+}
+/* 설치하거나 동의한 직후에는 재생 중인 것이 없어도 한 번 이어서, 앱의 연결 창에 바로 ‘연결됨’이 나오게 한다. 30초 뒤에 push()가 끊는다. */
+function greet(){ connect(); push(); }
+function withdraw(){
+  if (!agreed) return;
+  send({ type: 'tabs', tabs: [] });
+  if (downloading) send({ type: 'download', active: null });
+  agreed = downloading = false;
+  clearTimeout(pushTimer); clearTimeout(downloadTimer); clearTimeout(idleTimer);
+  pushTimer = 0; downloadRevision++;
+  for (const list of frames.values()) for (const f of list.values()) f.state = { none: true };
+  for (const it of info.values()){ it.active = it.loudSince = 0; it.art = it.icon = ''; }
+  if (app){ app.disconnect(); app = null; }
+}
 function connect(){
-  if (app || Date.now() - lastTry < 5000) return;
+  if (!agreed || app || Date.now() - lastTry < 5000) return;
   lastTry = Date.now();
   try { app = api.runtime.connectNative(HOST); } catch { app = null; return; }
   app.onMessage.addListener(onCommand);
@@ -57,9 +90,10 @@ function connect(){
 }
 function send(msg){ if (app){ try { app.postMessage(msg); } catch { app = null; } } }
 
-/* Windows 10의 작업 표시줄에서 빠지는 다운로드 진행률. 사용자가 확장 아이콘을 눌러 허용할 때만 읽는다. */
+/* Windows 10의 작업 표시줄에서 빠지는 다운로드 진행률. 사용자가 welcome.html에서 허용할 때만 읽는다. */
 let downloading = false, downloadTimer, downloadRevision = 0;
 async function refreshDownloads(){
+  if (!agreed) return;
   const revision = ++downloadRevision;
   clearTimeout(downloadTimer);
   let items = [];
@@ -91,9 +125,8 @@ function watchDownloads(){
   api.downloads.onChanged.addListener(refreshDownloads);
   refreshDownloads();
 }
-api.action.onClicked.addListener(async () => {
-  if (await api.permissions.request({ permissions: ['downloads'] })) watchDownloads();
-});
+api.action.onClicked.addListener(openWelcome);
+api.permissions.onAdded.addListener(added => { if (added.permissions?.includes('downloads')) watchDownloads(); });
 api.permissions.onRemoved.addListener(refreshDownloads);
 watchDownloads();
 
@@ -112,7 +145,7 @@ api.runtime.onConnect.addListener(port => {
   }).catch(() => {});
   port.onMessage.addListener(state => {
     const f = frames.get(tab)?.get(frame);
-    if (f && f.port === port){ f.state = clean(state); f.at = Date.now(); push(); }
+    if (agreed && f && f.port === port){ f.state = clean(state); f.at = Date.now(); push(); }
   });
   port.onDisconnect.addListener(() => {
     void api.runtime.lastError;
@@ -134,7 +167,7 @@ function best(id){
 }
 
 function push(){
-  if (pushTimer) return;
+  if (!agreed || pushTimer) return;
   pushTimer = setTimeout(async () => {
     pushTimer = 0;
     const now = Date.now(), tabs = [];
@@ -208,7 +241,10 @@ function onCommand(msg){
 }
 
 /* 설치하기 전에 열어 둔 탭에도 넣는다 (Firefox는 스스로 넣는다. 두 번 들어가도 한 번만 돈다) */
-api.runtime.onInstalled.addListener(async () => {
+api.runtime.onInstalled.addListener(async ({ reason }) => {
+  await ready;
+  if (agreed) greet();
+  else if (reason === 'install' || reason === 'update') openWelcome();
   for (const tab of await api.tabs.query({ url: ['http://*/*', 'https://*/*'] })){
     if (tab.discarded) continue;
     const target = { tabId: tab.id, allFrames: true };

@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title></title>
+<style>
+/* 메뉴의 ‘브라우저 확장 프로그램 연결…’로 여는 창 (connect.rs). 색은 Windows의 앱 모드를 따른다. */
+:root{
+  --fg:light-dark(#1b1c1f,#f2f3f5); --fg2:light-dark(rgba(27,28,31,.66),rgba(242,243,245,.68));
+  --bg:light-dark(#f9f9fb,#28292e); --line:light-dark(rgba(0,0,0,.1),rgba(255,255,255,.12)); --hover:light-dark(rgba(0,0,0,.045),rgba(255,255,255,.06));
+  --card:light-dark(#fff,#303137); --accent:light-dark(#0a62d0,#7ab6ff); --on:light-dark(#13713f,#6fd39b); --main:#0a62d0;
+  color-scheme:light dark;
+}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%}
+body{padding:22px 20px 24px;background:var(--bg);color:var(--fg);font:14px/1.5 "Segoe UI Variable Text","Segoe UI","Malgun Gothic",system-ui,sans-serif;
+  word-break:keep-all;overflow-wrap:anywhere;-webkit-user-select:none;user-select:none;cursor:default}
+h1{margin:0;font-size:20px;font-weight:600;line-height:1.3}
+p{margin:0}
+.lead{margin:4px 0 16px;color:var(--fg2)}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.browser{margin-bottom:8px;border:1px solid var(--line);border-radius:10px;background:var(--card);overflow:hidden}
+.row{display:flex;align-items:center;gap:12px;width:100%;padding:11px 14px;border:0;background:none;text-align:left}
+.row:hover{background:var(--hover)}
+.row:focus-visible{outline-offset:-3px;border-radius:10px}
+.icon{flex:none;width:26px;height:26px;display:grid;place-items:center;color:var(--fg2)}
+.icon img,.icon canvas,.icon svg{width:100%;height:100%;display:block}
+.name{flex:1;font-weight:600}
+.state{color:var(--fg2);font-size:13px}
+.on .state{color:var(--on);font-weight:600}
+.arrow{flex:none;width:10px;height:10px;color:var(--fg2);transition:transform .16s ease}
+.arrow svg{display:block}
+.open .arrow{transform:rotate(90deg)}
+.steps{padding:2px 14px 14px 52px}
+.browser:not(.open) .steps{display:none}
+ol{margin:0;padding-left:18px}
+li{margin:0 0 10px}
+li::marker{color:var(--fg2)}
+.copy{display:flex;align-items:center;gap:8px;margin-top:5px;padding:4px 4px 4px 10px;border:1px solid var(--line);border-radius:7px;background:var(--bg)}
+.copy code{flex:1;min-width:60px;font:12.5px/1.5 Consolas,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;-webkit-user-select:text;user-select:text}
+.plain{flex:none;max-width:150px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:3px 10px;border:1px solid var(--line);border-radius:6px;background:var(--card);font-size:13px}
+.plain:hover{background:var(--hover)}
+.main{margin:2px 0 12px;padding:7px 16px;border:0;border-radius:8px;background:var(--main);color:#fff;font-weight:600}
+.main:hover{background:#0853b2}
+.bare{padding:0;border:0;background:none}
+details{margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
+summary{color:var(--fg2);font-size:13px;cursor:pointer;width:fit-content}
+summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:4px}
+details ol{margin-top:10px}
+.note{color:var(--fg2);font-size:13px}
+.note+.note{margin-top:6px}
+.before{margin-bottom:10px}
+@media (prefers-reduced-motion:reduce){.arrow{transition:none}}
+</style>
+</head>
+<body>
+<h1></h1>
+<p class="lead"></p>
+<div id="list"></div>
+<script src="strings.js"></script>
+<script>
+const { core, event } = window.__TAURI__;
+const $ = s => document.querySelector(s);
+const GLOBE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c5 5 5 13 0 18M12 3c-5 5-5 13 0 18"/></svg>';
+const icons = new Map();          // 브라우저 → 아이콘 요소
+const STATE = { on: 'connect.on', before: 'connect.before', off: 'connect.off' };
+const EASY = { store: ['connect.store-1', 'connect.store'], file: ['connect.file-1', 'connect.file'] };     // 순서의 첫 줄, 단추
+let data = null, open = null, byHand = false, drawn = '', lang = 0;
+
+const tr = (key, app) => window.STRINGS[key][lang].replaceAll('{app}', app ?? '');
+function el(tag, cls, text){
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+function button(cls, text, click){ const b = el('button', cls, text); b.type = 'button'; b.onclick = () => click(b); return b; }
+
+async function copy(text, b){
+  try { await navigator.clipboard.writeText(text); }
+  catch {
+    const t = document.body.appendChild(el('textarea')); t.value = text; t.select();
+    document.execCommand('copy'); t.remove();
+  }
+  b.dataset.label ??= b.textContent;
+  b.textContent = tr('connect.copied');
+  setTimeout(() => { b.textContent = b.dataset.label; }, 1500);
+}
+/* 붙여 넣을 주소. PC의 경로는 길고 볼 일이 없어 글로 보여 주지 않고 단추로만 복사한다. */
+function address(b){
+  const box = el('div', 'copy');
+  box.append(el('code', '', b.address), button('plain', tr('connect.copy'), e => copy(b.address, e)), opener(b.name, 'browser', tr('connect.browser', b.name)));
+  return box;
+}
+function folder(b){
+  const box = el('div', 'copy bare');
+  box.append(button('plain', tr('connect.copy-path'), e => copy(data.folder, e)), opener(b.name, 'folder', tr('connect.folder')));
+  return box;
+}
+function opener(name, what, label){ return button('plain go', label, b => ask(name, what, b)); }
+async function ask(name, what, near){
+  const ok = await core.invoke('connect_open', { name, what });
+  const at = near.closest('.copy') ?? near;
+  at.parentElement.querySelector('.failed')?.remove();
+  if (!ok) at.after(el('span', 'note failed', tr('connect.failed')));
+}
+
+/* 설치하는 순서. way는 connect.rs가 정한다. 쉬운 방법이 있으면 직접 불러오는 방법은 접어 둔다. */
+function steps(b){
+  const box = el('div', 'steps');
+  if (b.state === 'on'){ box.append(el('p', 'note', tr('connect.on-note'))); return box; }
+  if (b.state === 'before') box.append(el('p', 'note before', tr('connect.before-note')));
+  if (EASY[b.way]){
+    const [first, go] = EASY[b.way];
+    const more = el('details'), head = el('summary', '', tr('connect.by-hand'));
+    more.open = byHand;
+    more.ontoggle = () => { if (more.isConnected && open === b.name) byHand = more.open; };
+    more.append(head, ...loading(b));
+    box.append(ordered(tr(first, b.name), b.other && tr('connect.other-store'), !b.gecko && tr('connect.agree')),
+      button('main', tr(go), e => ask(b.name, b.way, e)), el('p', 'note', tr('connect.wait')), more);
+  } else box.append(...loading(b), el('p', 'note', tr('connect.wait')));
+  return box;
+}
+function ordered(...lines){
+  const list = el('ol');
+  for (const line of lines.filter(Boolean)){ const li = el('li'); li.append(...[line].flat()); list.append(li); }
+  return list;
+}
+function loading(b){
+  return [ordered([tr('connect.address', b.name), address(b)], !b.gecko && tr('connect.developer'),
+    [tr(b.gecko ? 'connect.temporary' : 'connect.unpacked'), folder(b)], !b.gecko && tr('connect.agree')),
+    el('p', 'note', tr(b.gecko ? 'connect.again' : 'connect.keep', b.name))];
+}
+
+async function icon(name, place){
+  if (!icons.has(name)){
+    icons.set(name, null);
+    const i = await core.invoke('connect_icon', { name }).catch(() => null);
+    let e = null;
+    if (i?.url){ e = el('img'); e.alt = ''; e.src = i.url; }
+    else if (i?.rgba){
+      e = el('canvas'); e.width = i.w; e.height = i.h;
+      e.getContext('2d').putImageData(new ImageData(Uint8ClampedArray.from(atob(i.rgba), c => c.charCodeAt(0)), i.w, i.h), 0, 0);
+    }
+    icons.set(name, e);
+    place = [...document.querySelectorAll('.browser')].find(b => b.dataset.name === name)?.querySelector('.icon');
+  }
+  const e = icons.get(name);
+  if (e && place) place.replaceChildren(e);
+}
+
+function draw(){
+  document.title = $('h1').textContent = tr('connect');
+  $('.lead').textContent = tr(data.browsers.length ? 'connect.lead' : 'connect.none');
+  const focused = document.activeElement?.closest('.browser')?.dataset.name;
+  $('#list').replaceChildren(...data.browsers.map(b => {
+    const box = el('div', `browser ${b.state}${open === b.name ? ' open' : ''}`), place = el('span', 'icon');
+    box.dataset.name = b.name;
+    place.innerHTML = GLOBE;
+    const row = button('row', '', () => { open = open === b.name ? null : b.name; byHand = false; draw(); $('.open')?.scrollIntoView({ block: 'nearest' }); });
+    row.setAttribute('aria-expanded', open === b.name);
+    const arrow = el('span', 'arrow');
+    arrow.innerHTML = '<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 1l4 4-4 4"/></svg>';
+    row.append(place, el('span', 'name', b.name), el('span', 'state', tr(STATE[b.state])), arrow);
+    box.append(row, steps(b));
+    icon(b.name, place);
+    return box;
+  }));
+  if (focused) [...document.querySelectorAll('.browser')].find(b => b.dataset.name === focused)?.querySelector('.row').focus({ preventScroll: true });
+}
+
+/* 설치하는 동안 켜 두는 창이라, 연결되면 바로 바뀌도록 되풀이해 묻는다. 달라졌을 때만 다시 그린다. */
+async function look(){
+  const now = await core.invoke('connect_list').catch(() => null);
+  const text = JSON.stringify(now);
+  if (!now || text === drawn) return;
+  drawn = text; data = now;
+  lang = data.lang === 'ko' ? 0 : 1;
+  document.documentElement.lang = data.lang;
+  draw();
+}
+document.addEventListener('contextmenu', ev => ev.preventDefault());
+event.listen('settings', look);     // 언어가 바뀌었을 수 있다
+look();
+setInterval(() => { if (!document.hidden) look(); }, 1500);
+</script>
+</body>
+</html>

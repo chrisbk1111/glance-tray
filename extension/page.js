@@ -101,11 +101,60 @@
     });
   }
 
+  /* ---------- 유튜브 ----------
+     유튜브는 재생목록에서만 이전·다음을 미디어 키로 등록한다. 쇼츠와 보통 영상에서는 페이지의 버튼을 대신 눌러 준다. */
+  const youtube = location.hostname === 'www.youtube.com' && window === window.top;
+  const onShorts = () => youtube && location.pathname.startsWith('/shorts/');
+  const shorts = () => onShorts() ? document.querySelector('#shorts-player video') : null;
+  function pageButton(name){
+    if (onShorts()){
+      // 첫 쇼츠에서는 이전 버튼이 숨어 있다. 가려진 탭에서는 유튜브가 쇼츠를 넘기지 않는다.
+      const box = !document.hidden && document.querySelector(name === 'nexttrack' ? '#navigation-button-down' : '#navigation-button-up');
+      return box && !box.hasAttribute('aria-hidden') ? box.querySelector('button:not(:disabled)') : null;
+    }
+    return youtube && location.pathname === '/watch' && name === 'nexttrack' ? document.querySelector('#movie_player .ytp-next-button:not([aria-disabled=true])') : null;
+  }
+  /* 이 탭에서 바로 앞에 본 것이 다른 영상인지 */
+  function cameFromVideo(){
+    if (!youtube || location.pathname !== '/watch' || !window.navigation?.currentEntry) return false;
+    const before = navigation.entries()[navigation.currentEntry.index - 1];
+    if (!before?.url) return false;
+    const url = new URL(before.url), id = url.searchParams.get('v');
+    return url.pathname === '/watch' && !!id && id !== new URLSearchParams(location.search).get('v');
+  }
+  const canSkip = name => actions.has(name) || !!pageButton(name) || (name === 'previoustrack' && cameFromVideo());
+  let turning = 0;
+  function skip(name){
+    run(name, {}, () => {
+      const button = pageButton(name), from = location.pathname;
+      if (!button){ if (name === 'previoustrack' && cameFromVideo()) history.back(); return; }
+      button.click();
+      // 페이지를 연 뒤 첫 클릭을 유튜브가 놓치는 일이 있다. 그대로면 한 번만 더 누른다.
+      clearTimeout(turning);
+      if (onShorts()) turning = setTimeout(() => { if (location.pathname === from) pageButton(name)?.click(); }, 900);
+    });
+  }
+  /* 쇼츠를 넘기는 사이에는 사이트의 재생·정지가 헛돌 수 있다. 잠깐 지켜보다가 그대로면 영상을 직접 멈추거나 켠다. */
+  let settling = 0;
+  function settle(paused){
+    clearInterval(settling);
+    const el = shorts(), from = location.pathname;
+    if (!el) return;
+    let left = 4;
+    settling = setInterval(() => {
+      if (location.pathname !== from || !left--) return clearInterval(settling);
+      if (el.paused !== paused) paused ? el.pause() : el.play().catch(() => {});
+    }, 250);
+  }
+
   /* ---------- 지금 상태 알리기 ---------- */
-  const live = el => !el.paused && !el.ended && el.readyState > 1;
+  // 보고 있는 쇼츠는 아직 받는 중이어도 재생 중으로 본다. 그 사이에 누른 정지를 놓치지 않는다.
+  const live = el => !el.paused && !el.ended && (el.readyState > 1 || el === shorts());
   const silent = el => el.muted || wanted(el) === 0;
   const length = el => Number.isFinite(el.duration) ? el.duration : 0;
   function main(){
+    const short = shorts();
+    if (short && (short.currentSrc || short.srcObject)){ meet(short); return short; }
     // 소리 나는 것 → 재생 중인 것 → 긴 것 순서. 소리 없는 배경 영상과 짧은 효과음은 뺀다.
     const rank = el => (live(el) ? 4 : 0) + (silent(el) ? 0 : 2);
     return each()
@@ -122,7 +171,7 @@
       gain, playing: live(el), silent: silent(el),
       position: el.currentTime, duration: length(el), rate: el.playbackRate,
       canSeek: length(el) > 0 && el.seekable.length > 0,
-      prev: actions.has('previoustrack'), next: actions.has('nexttrack'),
+      prev: canSkip('previoustrack'), next: canSkip('nexttrack'),
       title: (m && m.title) || '', artist: (m && m.artist) || '', art: (art && art.src) || '', frame: document.title
     };
   }
@@ -139,6 +188,12 @@
     if (ev.target instanceof HTMLMediaElement){ meet(ev.target); report(); }
   }, true);
   setInterval(() => { if (each().some(live)) report(); }, 5000);
+  // 유튜브의 버튼은 영상보다 늦게 생기거나, 탭을 가리면 못 쓰게 된다
+  let could = '';
+  if (youtube) setInterval(() => {
+    const can = [canSkip('previoustrack'), canSkip('nexttrack')].join();
+    if (media.size && can !== could){ could = can; report(); }
+  }, 1000);
 
   /* ---------- 시키는 일 ---------- */
   function run(name, details, fallback){
@@ -154,14 +209,14 @@
     toggle(){
       const el = main(); if (!el) return;
       if (live(el)) doing.pause();
-      else run('play', {}, () => el.play().catch(() => {}));
+      else { run('play', {}, () => el.play().catch(() => {})); settle(false); }
     },
     pause(){                             // 이미 멈췄으면 아무것도 하지 않는다
       const el = main();
-      if (el && live(el)) run('pause', {}, () => each().filter(live).forEach(e => e.pause()));
+      if (el && live(el)){ run('pause', {}, () => each().filter(live).forEach(e => e.pause())); settle(true); }
     },
-    next(){ run('nexttrack', {}); },
-    prev(){ run('previoustrack', {}); },
+    next(){ skip('nexttrack'); },
+    prev(){ skip('previoustrack'); },
     seek(v){ const el = main(); if (el) run('seekto', { seekTime: v }, () => { el.currentTime = v; }); }
   };
   window.addEventListener(IN, ev => {

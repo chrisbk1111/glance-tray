@@ -2,12 +2,13 @@
 import json
 import re
 import sys
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 HANGUL = re.compile("[ㄱ-ㅎㅏ-ㅣ가-힣]")
 OWN_NAME = {"menu.language", "menu.language-ko", "menu.language-en"}   # 언어 이름은 어느 언어에서나 그 언어로 쓴다
-PAGES = [ROOT / "src/index.html", ROOT / "src/about.html"]
+PAGES = [ROOT / "src/index.html", ROOT / "src/about.html", ROOT / "src/connect.html"]
 HOLES = re.compile(r"\{[\w-]+\}")
 
 
@@ -57,7 +58,7 @@ def test_no_text_outside(all):
             assert not HANGUL.search(line) or hidden.search(line), f"{path.name}:{i} {line.strip()}"
 
 
-def test_extension(_):
+def test_extension(texts):
     """확장 프로그램의 이름과 설명도 두 언어로 나온다."""
     ext = ROOT / "extension"
     manifest = json.loads((ext / "manifest.json").read_text(encoding="utf-8"))
@@ -65,7 +66,11 @@ def test_extension(_):
     words = {lang: json.loads((ext / f"_locales/{lang}/messages.json").read_text(encoding="utf-8")) for lang in ("ko", "en")}
     assert words["ko"].keys() == words["en"].keys()
     shown = [manifest["name"], manifest["description"], manifest["action"]["default_title"]]
-    assert {f"__MSG_{k}__" for k in words["en"]} == set(shown)
+    page = (ext / "welcome.html").read_text(encoding="utf-8")
+    used = {k[6:-2] for k in shown} | set(re.findall(r'data-i18n="(\w+)"', page))
+    assert words["en"].keys() == used, words["en"].keys() ^ used
+    for lang, line in zip(("ko", "en"), texts["connect.agree"]):      # 연결 창에 적은 버튼 이름이 확장의 것과 같다
+        assert words[lang]["agree"]["message"] in line, line
     name = manifest["name"][6:-2]       # 이름은 두 언어에서 같다. test_names가 본다
     for key in words["en"].keys() - {name}:
         assert HANGUL.search(words["ko"][key]["message"]) and not HANGUL.search(words["en"][key]["message"]), key
@@ -75,7 +80,7 @@ def test_extension(_):
     link = (ROOT / "src-tauri/src/link.rs").read_text(encoding="utf-8")
     for p in ext.rglob("*"):
         if p.is_file():
-            assert f'("{p.relative_to(ext).as_posix()}", include_str!' in link, f"link.rs의 FILES에 없음: {p.name}"
+            assert f'("{p.relative_to(ext).as_posix()}", include_bytes!' in link, f"link.rs의 FILES에 없음: {p.name}"
 
 
 def test_names(_):
@@ -110,10 +115,13 @@ def test_names(_):
     # 다른 아이디로 적은 주소나 ID가 남지 않았다. 시험에서 쓰는 가짜는 gt나 ts로 시작한다.
     skip = {"node_modules", "target", "gen", "release", "backups", "private", "__pycache__"}
     for f in ROOT.rglob("*"):
-        if f.is_file() and f.suffix not in (".png", ".ico", ".icns") and not skip & set(f.relative_to(ROOT).parts):
+        if f.is_file() and f.suffix not in (".png", ".ico", ".icns", ".xpi") and not skip & set(f.relative_to(ROOT).parts):
             for m in re.finditer(r"github\.com/([A-Za-z0-9-]+)/glance-tray|io\.github\.([A-Za-z0-9-]+)\.taskbarstatus|taskbar-status@([A-Za-z0-9-]+)\.github\.io", f.read_text(encoding="utf-8")):
                 found = next(filter(None, m.groups()))
                 assert found == owner or re.match("gt|ts", found), f"{f.relative_to(ROOT)}: {found}"
+    # 앱에 넣은 서명된 확장이 이 확장의 것이고, 서명이 들어 있다
+    with zipfile.ZipFile(ROOT / "src-tauri/signed/extension.xpi") as z:
+        assert json.loads(z.read("manifest.json"))["browser_specific_settings"]["gecko"]["id"] == manifest["browser_specific_settings"]["gecko"]["id"] and "META-INF/mozilla.rsa" in z.namelist()
     # 예전 이름이 남지 않았다 (안내문은 이름이 바뀐 것을 알려야 해서 뺀다)
     for f in [*PAGES, ROOT / "src/strings.js", *(p for p in (ROOT / "extension").rglob("*") if p.suffix in (".json", ".js"))]:
         assert not re.search("Taskbar Status|작업 표시줄 상태창", f.read_text(encoding="utf-8")), f.name
@@ -124,7 +132,8 @@ def test_for_mozilla(_):
     sys.path.insert(0, str(ROOT / "scripts"))
     from firefox_zip import files
     pack = files()
-    assert set(pack) == {"manifest.json", "background.js", "bridge.js", "page.js", "_locales/en/messages.json", "_locales/ko/messages.json"}, set(pack)
+    ext = ROOT / "extension"
+    assert set(pack) == {p.relative_to(ext).as_posix() for p in ext.rglob("*") if p.is_file() and p.suffix != ".txt"}, set(pack)
     manifest, source = json.loads(pack["manifest.json"]), json.loads((ROOT / "extension/manifest.json").read_text(encoding="utf-8"))
     for m in (manifest, source):
         gecko = m["browser_specific_settings"]["gecko"]
@@ -136,9 +145,24 @@ def test_for_mozilla(_):
     assert set(manifest["permissions"]) == {"nativeMessaging", "tabs", "storage"} and source["version"] == manifest["version"]
 
 
+
+def test_for_chrome(_):
+    """Chrome 웹 스토어와 Edge에 낼 묶음 (scripts/chromium_zip.py)"""
+    from chromium_zip import files
+    from firefox_zip import files as firefox
+    pack = files()
+    assert set(pack) == set(firefox())
+    manifest = json.loads(pack["manifest.json"])
+    assert not {"key", "browser_specific_settings"} & set(manifest) and manifest["background"] == {"service_worker": "background.js"}
+    assert set(manifest["permissions"]) == {"nativeMessaging", "scripting", "storage"} and manifest["optional_permissions"] == ["downloads"]
+    for size, name in manifest["icons"].items():
+        assert pack[name][:8] == b"\x89PNG\r\n\x1a\n" and int.from_bytes(pack[name][16:20], "big") == int.from_bytes(pack[name][20:24], "big") == int(size), name
+    assert manifest["icons"].keys() >= {"16", "48", "128"}
+
+
 if __name__ == "__main__":
     all_strings, bad = strings(), 0
-    for test in (test_translations, test_every_string_is_used, test_no_text_outside, test_extension, test_names, test_for_mozilla):
+    for test in (test_translations, test_every_string_is_used, test_no_text_outside, test_extension, test_names, test_for_mozilla, test_for_chrome):
         try:
             test(all_strings)
             print("ok  ", test.__name__)

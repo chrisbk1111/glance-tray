@@ -11,8 +11,8 @@ ROOT = Path(__file__).resolve().parent.parent
 FAKE = rb"(?:a|someone|<[^>]+>|%\w+%)"
 COMMON = {
     "사용자 폴더 경로": re.compile(rb"[a-z]:[\\/]{1,4}users[\\/]{1,4}(?!" + FAKE + rb"[\\/\"'`)\s])[^\\/\"'<>|\s\0]+", re.I),
-    # 확장 프로그램의 id(…@아이디.github.io)와 example.com은 이메일이 아니다
-    "이메일": re.compile(rb"[\w.+-]{2,}@(?!(?:www\.)?example\.)(?![\w-]+\.github\.io\b)[\w-]+(?:\.[\w-]+)*\.(?:com|net|org|io|kr|dev|me)\b", re.I),
+    # 확장 프로그램의 id(…@아이디.github.io)와 example.com은 이메일이 아니다. foxsec@mozilla.com은 Mozilla의 서명에 든 주소다.
+    "이메일": re.compile(rb"\b(?!foxsec@mozilla\.com)[\w.+-]{2,}@(?!(?:www\.)?example\.)(?![\w-]+\.github\.io\b)[\w-]+(?:\.[\w-]+)*\.(?:com|net|org|io|kr|dev|me)\b", re.I),
     "비밀 키": re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
     "토큰": re.compile(rb"\b(?:gh[pousr]_\w{30,}|github_pat_\w{30,}|sk-[\w-]{30,}|AKIA[0-9A-Z]{16})\b"),
 }

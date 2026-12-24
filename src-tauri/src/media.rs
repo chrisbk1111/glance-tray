@@ -61,13 +61,13 @@ struct MediaState {
     can_seek: bool,
     /// 확장이 알려 준 탭이면 음량과 끄기가 이 탭에만 적용된다
     tab: bool,
-    /// 이전·재생·다음 버튼 중 쓸 수 있는 것. 모르면 None.
+    /// 이전·재생·다음 버튼 중 쓸 수 있는 것. 모르거나 믿을 수 없으면 None.
     buttons: Option<[bool; 3]>,
 }
 
 /// 앱 아이콘. url(바로 쓸 수 있는 data URL) 또는 rgba(base64)+w+h 중 하나가 온다.
 #[derive(Serialize, Clone)]
-struct MediaIcon {
+pub struct MediaIcon {
     app: String,
     url: Option<String>,
     rgba: Option<String>,
@@ -392,6 +392,7 @@ fn run(app: AppHandle, link: Link, rx: Receiver<Cmd>) {
             let src = sources.entry(state.app.clone()).or_insert_with(|| Source::resolve(&state.app));
             state.name = src.name.clone();
             state.browser = src.browser;
+            state.buttons = trusted(src.browser, state.buttons);
             let known: Vec<_> = linked.iter().filter(|(s, _)| src.may_be(s)).collect();
             if !known.is_empty() && tabs.covers(&sid, src, &known, &state) {
                 continue;
@@ -567,7 +568,11 @@ fn tab_state(source: &Source, browser: &link::Browser, tab: &Tab) -> MediaState 
 
 /// 앱 아이콘을 찾아 "media-icon" 이벤트로 보낸다 (작업 표시줄 진행률 쪽도 같이 쓴다)
 pub fn emit_icon(app: &AppHandle, app_id: &str) {
-    let icon = match crate::appicon::get(app_id) {
+    let _ = app.emit("media-icon", icon(app_id));
+}
+
+pub fn icon(app_id: &str) -> MediaIcon {
+    match crate::appicon::get(app_id) {
         Some(crate::appicon::Icon::Encoded(mime, bytes)) => MediaIcon {
             app: app_id.to_string(), url: Some(format!("data:{mime};base64,{}", base64(&bytes))), rgba: None, w: 0, h: 0,
         },
@@ -575,8 +580,7 @@ pub fn emit_icon(app: &AppHandle, app_id: &str) {
             app: app_id.to_string(), url: None, rgba: Some(base64(&px)), w, h,
         },
         None => MediaIcon { app: app_id.to_string(), url: None, rgba: None, w: 0, h: 0 },
-    };
-    let _ = app.emit("media-icon", icon);
+    }
 }
 
 /* ---------- 응답 없는 앱 ---------- */
@@ -775,14 +779,27 @@ fn read(s: &Session, frozen: &mut Frozen, app: &str) -> windows::core::Result<(M
     let app = s.SourceAppUserModelId()?.to_string();
     let info = s.GetPlaybackInfo()?;
     let playing = info.PlaybackStatus()? == Status::Playing;
-    let can_seek = info.Controls().and_then(|c| c.IsPlaybackPositionEnabled()).unwrap_or(false);
+    let controls = info.Controls();
+    let can_seek = controls.as_ref().is_ok_and(|c| c.IsPlaybackPositionEnabled().unwrap_or(false));
+    let buttons = controls.and_then(|c| Ok([
+        c.IsPreviousEnabled()?,
+        c.IsPlayPauseToggleEnabled()? || c.IsPlayEnabled()? || c.IsPauseEnabled()?,
+        c.IsNextEnabled()?,
+    ])).ok();
 
     let rate = rate_of(info.PlaybackRate().and_then(|r| r.Value()).ok());
 
     let (position, duration, updated) = timeline(s, playing.then_some(rate)).unwrap_or_default();
     let key = format!("{app}|{title}|{artist}");
     Ok((MediaState { id: String::new(), key, app, name:None, browser:false, youtube:false, site:None,
-        volume:None, title, artist, playing, position, duration, rate, updated, can_seek, tab:false, buttons:None }, props))
+        volume:None, title, artist, playing, position, duration, rate, updated, can_seek, tab:false, buttons }, props))
+}
+
+/// 못 쓴다고 알린 버튼을 믿을 수 있는지. 브라우저는 사이트가 등록한 것만 정확히 알린다(Chrome·Edge·Firefox·Zen에서 확인).
+/// 등록하지 않은 이전·다음은 눌러도 아무 일이 없는데 Windows는 성공이라고 하므로, 흐리게 보여 주는 수밖에 없다.
+/// 다른 앱은 잘못 알릴 수 있어, 되던 버튼을 막지 않게 모르는 것으로 둔다.
+fn trusted(browser: bool, buttons: Option<[bool; 3]>) -> Option<[bool; 3]> {
+    buttons.filter(|_| browser)
 }
 
 /// 앱이 알려 준 배속. 모르거나 이상한 값이면(멈춘 동안 0을 주는 앱도 있다) 1배속으로 본다.
@@ -1032,6 +1049,25 @@ mod tests {
         s.news(std::slice::from_ref(&card), later);
         assert!(!s.news(std::slice::from_ref(&card), later + Duration::from_millis(500)));
         assert!(s.news(&[MediaState { rate: 1.5, ..card }], later + Duration::from_millis(600)));
+    }
+
+    /// 유튜브 쇼츠처럼 이전·다음을 등록하지 않은 페이지의 버튼은 흐리게. 다른 앱의 버튼은 그대로 둔다.
+    #[test]
+    fn only_browsers_can_turn_buttons_off() {
+        let shorts = Some([false, true, false]);
+        assert_eq!(trusted(true, shorts), shorts);
+        assert_eq!(trusted(false, shorts), None);
+        assert_eq!(trusted(true, None), None);
+        // 재생 중에 버튼만 달라져도 화면에 알린다
+        let t0 = Instant::now();
+        let tab = Tab { id: 7, title: "영상".into(), duration: 600.0, playing: true, ..Default::default() };
+        let browser = link::Browser { key: 3, app: r"C:\b\chrome.exe".into(), tabs: vec![] };
+        let card = MediaState { buttons: shorts, ..tab_state(&Source::resolve(&browser.app), &browser, &tab) };
+        let mut s = Sent::new(t0);
+        let later = t0 + Sent::HURRY + Duration::from_secs(1);
+        s.news(std::slice::from_ref(&card), later);
+        assert!(!s.news(std::slice::from_ref(&card), later + Duration::from_millis(500)));
+        assert!(s.news(&[MediaState { buttons: Some([true; 3]), ..card }], later + Duration::from_millis(600)));
     }
 
     #[test]

@@ -29,6 +29,7 @@ mod browsers;
 mod chromium;
 #[cfg(windows)]
 mod closetab;
+mod connect;
 #[cfg(windows)]
 mod desk;
 mod lang;
@@ -508,7 +509,7 @@ fn build_tray(app: &AppHandle, s: &Settings) -> tauri::Result<MenuItems> {
 
 /// 상태창과 패널의 창 제목은 화면에 보이지 않고, 화면 읽기 프로그램이 읽는다
 fn name_windows(app: &AppHandle) {
-    for (label, title) in [("pill", APP_NAME.into()), ("panel", format!("{APP_NAME} - {}", tr("panel"))), (about::LABEL, about::title())] {
+    for (label, title) in [("pill", APP_NAME.into()), ("panel", format!("{APP_NAME} - {}", tr("panel"))), (about::LABEL, about::title()), (connect::LABEL, connect::title())] {
         if let Some(w) = app.get_webview_window(label) {
             let _ = w.set_title(&title);
         }
@@ -588,12 +589,7 @@ fn on_menu(app: &AppHandle, id: &str) {
         return;
     }
     if id == "extension" {
-        // 설치 방법과 확장 프로그램이 든 폴더를 열어 준다
-        std::thread::spawn(|| {
-            if let Some(dir) = link::install() {
-                let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
-            }
-        });
+        connect::open(app);
         return;
     }
     if id == "about" {
@@ -638,7 +634,7 @@ pub fn run() {
     if !single::hold() { return }
     log::watch_panics();
     let link = link::Link::start();
-    crate::spawn("register", link::refresh);
+    crate::spawn("register", || { link::install(); });
     #[cfg(windows)]
     if let Ok(exe) = std::env::current_exe() {
         let startup = autostart::Startup::default();
@@ -647,7 +643,7 @@ pub fn run() {
     }
     tauri::Builder::default()
         .manage(Shared { link, ..Default::default() })
-        .invoke_handler(tauri::generate_handler![set_hit_rects, get_settings, media_cmd, volume_cmd, site_icons, close_cmd, panel_show, pill_at, pill_drag, hide_app, sleep_cmd, set_pill_visible, copy_cmd, about::about, about::open_page])
+        .invoke_handler(tauri::generate_handler![set_hit_rects, get_settings, media_cmd, volume_cmd, site_icons, close_cmd, panel_show, pill_at, pill_drag, hide_app, sleep_cmd, set_pill_visible, copy_cmd, about::about, about::open_page, connect::connect_list, connect::connect_icon, connect::connect_open])
         .on_menu_event(|app, event| on_menu(app, event.id().as_ref()))
         .setup(|app| {
             let handle = app.handle().clone();
