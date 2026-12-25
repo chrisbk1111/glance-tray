@@ -55,7 +55,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_VISIBLE,
     CallNextHookEx, DispatchMessageW, GetClassNameW, GetForegroundWindow, GetShellWindow, SwitchToThisWindow, GetWindowThreadProcessId, SetForegroundWindow, GetMessageW, HC_ACTION, MSG, MSLLHOOKSTRUCT, HHOOK, SetWindowsHookExW,
     TranslateMessage, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-    HWND_BOTTOM, HWND_NOTOPMOST, WM_MOUSEACTIVATE, MA_NOACTIVATE, IsIconic,
+    HWND_BOTTOM, HWND_NOTOPMOST, IsHungAppWindow, WM_MOUSEACTIVATE, MA_NOACTIVATE, IsIconic,
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, GA_ROOT, GetAncestor, WindowFromPoint, PostThreadMessageW, UnhookWindowsHookEx, SetTimer, WM_APP, WM_TIMER,
     EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, OBJID_WINDOW,
     SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WS_EX_APPWINDOW,
@@ -170,6 +170,9 @@ fn panel_memory(app: &AppHandle, open: bool) {
     });
 }
 
+/// 창을 차례로 훑을 때의 끝. 실제 창은 이보다 훨씬 적다.
+const MANY: usize = 5000;
+
 /// Windows가 아이콘을 그리는 최상위 창. 바탕화면 보기와 탐색기 재시작 뒤에는 순서나 핸들이 달라진다.
 fn desktop_layer() -> HWND {
     unsafe {
@@ -178,14 +181,9 @@ fn desktop_layer() -> HWND {
         if !shell.0.is_null() && has_icons(shell) {
             return shell;
         }
-        let mut after = None;
-        while let Ok(worker) = FindWindowExW(None, after, w!("WorkerW"), PCWSTR::null()) {
-            if has_icons(worker) {
-                return worker;
-            }
-            after = Some(worker);
-        }
-        shell
+        // 세는 동안 창 순서가 바뀌면 같은 창을 돌고 돌 수 있어 끝을 정해 둔다
+        let next = |after| FindWindowExW(None, after, w!("WorkerW"), PCWSTR::null()).ok();
+        std::iter::successors(next(None), |h| next(Some(*h))).take(MANY).find(|h| has_icons(*h)).unwrap_or(shell)
     }
 }
 
@@ -400,7 +398,8 @@ fn force_foreground(h: HWND) -> bool {
         }
         let me = GetCurrentThreadId();
         let other = GetWindowThreadProcessId(fg, None);
-        let attached = other != 0 && other != me && AttachThreadInput(me, other, true).as_bool();
+        // 응답 없는 창에 입력을 이어 붙이면 우리까지 같이 멈춘다
+        let attached = other != 0 && other != me && !IsHungAppWindow(fg).as_bool() && AttachThreadInput(me, other, true).as_bool();
         let mut ok = SetForegroundWindow(h).as_bool();
         if attached {
             let _ = AttachThreadInput(me, other, false);
@@ -706,16 +705,12 @@ fn popup(h: HWND) -> bool {
 /// 작업 표시줄 자체 화면이 상태창을 덮었는지. 다른 프로그램의 창과는 순서를 다투지 않는다.
 fn covered(pill: HWND, shell: u32) -> bool {
     let Some(p) = shown_part(pill) else { return true };
-    let mut above = unsafe { GetWindow(pill, GW_HWNDPREV) }.ok();
-    while let Some(h) = above {
+    let above = |h| unsafe { GetWindow(h, GW_HWNDPREV) }.ok();
+    std::iter::successors(above(pill), |h| above(*h)).take(MANY).any(|h| {
         let mut pid = 0;
         unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
-        if pid == shell && window_area(h).is_some_and(|a| a.l < p.r && a.r > p.l && a.t < p.b && a.b > p.t) {
-            return true;
-        }
-        above = unsafe { GetWindow(h, GW_HWNDPREV) }.ok();
-    }
-    false
+        pid == shell && window_area(h).is_some_and(|a| a.l < p.r && a.r > p.l && a.t < p.b && a.b > p.t)
+    })
 }
 
 /// 작업 표시줄이 직접 그린 것들 (시작, 앱 버튼, 위젯 버튼, Windhawk가 넣은 위젯 등)
@@ -1410,9 +1405,28 @@ fn exposed(pill: HWND, pt: POINT) -> bool {
     !top.0.is_null() && top == unsafe { GetAncestor(pill, GA_ROOT) }
 }
 
+/// 상태창이 누름을 가져간 버튼들. 1: 오른쪽, 2: 가운데
+static TAKEN: AtomicU32 = AtomicU32::new(0);
+
+/// 누름과 뗌은 같은 쪽이 받아야 한다. 뗌만 가로채면 다른 창에는 버튼이 눌린 채로 남고,
+/// 누름만 가로채면 상태창 밖에서 뗐을 때 뗌이 다른 창으로 샌다. 돌려준 값이 참이면 이 뗌은 상태창의 것이다.
+fn button_up_is_ours(msg: u32, taken: &AtomicU32) -> bool {
+    let bit = match msg {
+        WM_RBUTTONDOWN | WM_RBUTTONUP => 1,
+        WM_MBUTTONDOWN | WM_MBUTTONUP => 2,
+        _ => return false,
+    };
+    // 새로 누르면 앞의 것은 끝난 것이다. 상태창이 가져가면 훅에서 다시 표시한다.
+    let had = taken.fetch_and(!bit, Ordering::Relaxed) & bit != 0;
+    had && matches!(msg, WM_RBUTTONUP | WM_MBUTTONUP)
+}
+
 /// 훅 콜백은 빨리 돌아와야 한다(늦으면 Windows가 훅을 떼어 버림). 계산만 하고 보내기는 다른 스레드가 한다.
 unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
+        if code == HC_ACTION as i32 && button_up_is_ours(wp.0 as u32, &TAKEN) {
+            return LRESULT(1);
+        }
         if code == HC_ACTION as i32 && TRAY_INPUT.load(Ordering::Relaxed) {
             let m = &*(lp.0 as *const MSLLHOOKSTRUCT);
             let pill = hwnd(&PILL);
@@ -1458,16 +1472,15 @@ unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
                             return LRESULT(1);
                         }
                         WM_MBUTTONDOWN if inside => {
+                            TAKEN.fetch_or(2, Ordering::Relaxed);
                             send("middle", x, y, 0.0);
                             return LRESULT(1);
                         }
                         WM_RBUTTONDOWN if inside => {
+                            // 뗌까지 가져가므로 작업 표시줄 메뉴로 새지 않는다
+                            TAKEN.fetch_or(1, Ordering::Relaxed);
                             remember_foreground();
                             send("right", x, y, 0.0);
-                            return LRESULT(1);
-                        }
-                        WM_RBUTTONUP | WM_MBUTTONUP if inside => {
-                            // 상태창 위 오른쪽·가운데 클릭이 작업 표시줄 메뉴로 새지 않게 막는다
                             return LRESULT(1);
                         }
                         _ => {}
@@ -1536,7 +1549,8 @@ fn hook_thread() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::System::StationsAndDesktops::{CreateDesktopW, DESKTOP_CONTROL_FLAGS, SetThreadDesktop};
+    use windows::Win32::System::StationsAndDesktops::{CloseDesktop, CreateDesktopW, DESKTOP_CONTROL_FLAGS, GetThreadDesktop, SetThreadDesktop};
+    use windows::Win32::UI::Input::Ime::ImmDisableIME;
     use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WS_CAPTION};
     use windows::core::HSTRING;
 
@@ -1544,11 +1558,21 @@ mod tests {
 
     /// 사용자 화면에 보이지 않는 데스크톱에서 진짜 창으로 시험한다
     fn hidden_desktop(name: &str, test: impl FnOnce() + Send + 'static) {
+        // 창을 만들었던 스레드가 끝날 때 Windows의 글자 입력기(msctf)가 숨은 데스크톱에서 가끔 영영 기다린다.
+        // 앱에는 창을 만들고 끝나는 스레드가 없다. 시험에서만 입력기를 붙이지 않는다.
+        static NO_IME: std::sync::Once = std::sync::Once::new();
+        NO_IME.call_once(|| _ = unsafe { ImmDisableIME(u32::MAX) });
+        // 데스크톱을 한꺼번에 여러 개 만들면 창을 그리는 dwm이 밀려 사용자의 화면까지 느려질 수 있다. 하나씩 만들고 바로 닫는다.
+        static ONE: Mutex<()> = Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let name = HSTRING::from(format!("taskbar-status-{}-{name}", std::process::id()));
         std::thread::spawn(move || unsafe {
             let desk = CreateDesktopW(&name, None, None, DESKTOP_CONTROL_FLAGS(0), GENERIC_ALL, None).unwrap();
+            let before = GetThreadDesktop(GetCurrentThreadId()).unwrap();
             SetThreadDesktop(desk).unwrap();
             test();
+            // 시험이 창을 남겼으면 돌아가지 못한다. 그때는 프로세스가 끝날 때 닫힌다.
+            if SetThreadDesktop(before).is_ok() { let _ = CloseDesktop(desk); }
         })
         .join()
         .unwrap();
@@ -1809,6 +1833,19 @@ mod tests {
     }
 
     /// 전체 화면 동영상이나 항상 위 창이 작업 표시줄을 덮고 있으면, 그 창에 하는 휠과 클릭을 가로채지 않는다
+    #[test]
+    fn button_release_goes_where_the_press_went() {
+        let taken = AtomicU32::new(0);
+        assert!(!button_up_is_ours(WM_RBUTTONUP, &taken), "다른 창에서 누르고 상태창 위에서 뗌");
+        taken.store(1, Ordering::Relaxed); // 상태창이 오른쪽 누름을 가져감
+        assert!(!button_up_is_ours(WM_MBUTTONUP, &taken) && !button_up_is_ours(WM_MOUSEMOVE, &taken));
+        assert!(button_up_is_ours(WM_RBUTTONUP, &taken), "상태창 밖에서 떼어도 상태창의 것");
+        assert!(!button_up_is_ours(WM_RBUTTONUP, &taken));
+        // 뗌을 놓친 뒤 다른 창에서 새로 누르면, 그 뗌은 다른 창의 것이다
+        taken.store(1, Ordering::Relaxed);
+        assert!(!button_up_is_ours(WM_RBUTTONDOWN, &taken) && !button_up_is_ours(WM_RBUTTONUP, &taken));
+    }
+
     #[test]
     fn leaves_the_mouse_to_windows_covering_the_pill() {
         hidden_desktop("mouse", || unsafe {

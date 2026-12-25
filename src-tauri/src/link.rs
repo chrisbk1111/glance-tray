@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -103,6 +103,8 @@ pub fn host() {
                     }
                 }
                 *sender.lock().unwrap() = None;
+                // 확장이 줄여 둔 탭 음량을 되돌리게 한다
+                let _ = write_frame(&mut std::io::stdout(), br#"{"type":"bye"}"#);
             }
             std::thread::sleep(Duration::from_secs(2));
         }
@@ -308,6 +310,10 @@ impl Link {
         let Some(c) = conns.get_mut(&key) else { return false };
         let Some(i) = c.tabs.iter().position(|t| t.id == tab) else { return false };
         if write_frame(&mut c.out, json!({ "tab": tab, "do": what, "value": value }).to_string().as_bytes()).is_err() {
+            // 반쪽만 보냈을 수 있다. 이어서 보내면 뒤의 말까지 깨지므로 끊는다. 중계가 곧 다시 잇는다.
+            // 이쪽에서 읽던 것은 Windows가 바로 깨워 주지 않아, 목록에서도 여기서 뺀다.
+            let _ = c.out.shutdown(Shutdown::Both);
+            conns.remove(&key);
             return false;
         }
         // 확장이 새 상태를 보내오기 전에도 화면이 옛 값으로 되돌아가지 않게 미리 반영한다
@@ -722,6 +728,28 @@ mod tests {
         write_frame(&mut s, br#"{"type":"tabs","tabs":[{"id":1,"title":"t"}]}"#).unwrap();
         assert!(wait(|| link.browsers().first().is_some_and(|b| b.tabs.len() == 1)), "다시 이으면 된다");
         assert!(link.send(link.browsers()[0].key, 1, "toggle", Value::Null));
+    }
+
+    /// 브라우저가 멎어 말을 받지 못하면 메시지가 중간에 잘린다. 이어서 보내면 뒤의 말까지 모두 깨지므로 끊고 새로 잇게 한다.
+    #[test]
+    fn half_sent_message_ends_the_connection() {
+        let link = Link::start();
+        let mut s = dial("b", false).unwrap();
+        write_frame(&mut s, br#"{"type":"tabs","tabs":[{"id":1,"title":"t"}]}"#).unwrap();
+        assert!(wait(|| link.browsers().first().is_some_and(|b| b.tabs.len() == 1)));
+        let key = link.browsers()[0].key;
+        let big = Value::from("x".repeat(1 << 20));
+        if !(0..40).any(|_| !link.send(key, 1, "x", big.clone())) {
+            // 이 PC의 다른 프로그램(광고 차단기 등)이 중간에서 모두 받아 두어 막히지 않는다. 보내기가 실패하는 것만 흉내 낸다.
+            link.conns.lock().unwrap()[&key].out.shutdown(Shutdown::Write).unwrap();
+            assert!(!link.send(key, 1, "x", big.clone()));
+        }
+        // 멎었던 브라우저가 풀려 밀린 것을 읽는다. 온전한 말만 있어야 한다.
+        let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+        while let Some(body) = read_frame(&mut s, MAX_FRAME) {
+            assert!(serde_json::from_slice::<Value>(&body).is_ok());
+        }
+        assert!(wait(|| link.browsers().is_empty()), "반쪽만 보낸 연결이 남아 있다");
     }
 
     /// 웹 페이지가 보낸 이상한 값이 섞여 와도 나머지 탭은 그대로 보인다

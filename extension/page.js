@@ -4,11 +4,24 @@
    확장 프로그램 API는 여기서 쓸 수 없어서 bridge.js와 이벤트로 주고받는다. */
 (() => {
   'use strict';
-  const MARK = Symbol.for('taskbar-status.page');
-  if (window[MARK]) return;
+  const MARK = Symbol.for('taskbar-status.page'), OUT = 'glance-tray:state', IN = 'taskbar-status:do';
+  if (window[MARK]){ resume(); return; }
   Object.defineProperty(window, MARK, { value: true });
 
-  const OUT = 'taskbar-status:state', IN = 'taskbar-status:do';
+  /* 확장이 업데이트되어, 먼저 들어와 있던 page.js가 이 페이지에서 계속 돈다. 새 bridge.js에게 지금 상태를 바로 알리게 한다.
+     0.1.8까지의 것은 옛 이름으로 알린다. 그대로 두면 함께 남은 옛 bridge.js가 듣고 옛 음량을 자꾸 다시 시키므로 이름을 바꿔 보낸다. */
+  function resume(){
+    const old = 'taskbar-status:state', renames = Symbol.for('taskbar-status.renames');
+    if (!window[renames]){
+      const { dispatchEvent } = window;
+      Object.defineProperty(window, renames, { value: true });
+      Object.defineProperty(window, 'dispatchEvent', { configurable: true, writable: true, value(ev){
+        return dispatchEvent.call(this, ev?.type === old ? new CustomEvent(OUT, { detail: ev.detail }) : ev);
+      } });
+    }
+    window.dispatchEvent(new CustomEvent(IN, { detail: '{}' }));
+  }
+
   const MIN_SECONDS = 5;   // 알림음처럼 짧은 소리는 재생 목록에 올리지 않는다
   const EVENTS = ['play', 'playing', 'pause', 'ended', 'seeked', 'durationchange', 'volumechange', 'ratechange', 'emptied', 'loadedmetadata'];
   let gain = 1;
@@ -83,6 +96,14 @@
       meet(el); routed.add(el); apply(el);
       return node;
     };
+    // new로 만들어도 같은 일을 한다. 빠뜨리면 요소와 Web Audio에서 두 번 줄어든다.
+    if (window.MediaElementAudioSourceNode) window.MediaElementAudioSourceNode = new Proxy(MediaElementAudioSourceNode, {
+      construct(target, args, self){
+        const node = Reflect.construct(target, args, self), el = node.mediaElement;
+        if (node.context instanceof AudioContext){ meet(el); routed.add(el); apply(el); }
+        return node;
+      }
+    });
   }
 
   /* ---------- 사이트가 미디어 키용으로 등록한 동작과 곡 정보 ---------- */
@@ -149,9 +170,11 @@
 
   /* ---------- 지금 상태 알리기 ---------- */
   // 보고 있는 쇼츠는 아직 받는 중이어도 재생 중으로 본다. 그 사이에 누른 정지를 놓치지 않는다.
-  const live = el => !el.paused && !el.ended && (el.readyState > 1 || el === shorts());
+  // 이미 재생하던 것이 이동하거나 받느라 잠깐 끊겨도 재생 중이다.
+  const live = el => !el.paused && !el.ended && (el.readyState > 1 || el.seeking || el.played.length > 0 || el === shorts());
   const silent = el => el.muted || wanted(el) === 0;
-  const length = el => Number.isFinite(el.duration) ? el.duration : 0;
+  // 생방송의 길이로 아주 큰 수를 적는 사이트가 있다
+  const length = el => el.duration < 1e7 ? el.duration : 0;
   function main(){
     const short = shorts();
     if (short && (short.currentSrc || short.srcObject)){ meet(short); return short; }

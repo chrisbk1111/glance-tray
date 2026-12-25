@@ -184,6 +184,23 @@ def test_no_motion_when_turned_off(browser):
     assert w.pill.evaluate("getComputedStyle(document.querySelector('.layer:not(.off) .t1')).textOverflow") == "ellipsis", "지금처럼 말줄임표로 자른다"
 
 
+def test_motion_turned_off_while_running(browser):
+    """상태창을 켜 둔 채 Windows의 애니메이션 효과를 껐다 켜도 바로 따른다"""
+    w = start(browser)
+    w.pill.wait_for_function(f"() => ({MOVING})() === 2")
+    motion = lambda v: w.pill.send("Emulation.setEmulatedMedia", {"features": [{"name": "prefers-reduced-motion", "value": v}]})
+    motion("reduce")
+    w.pill.wait_for_function(f"() => ({MOVING})() === 0")
+    w.media(dict(LONG, position=11))
+    w.pill.wait_for_timeout(2600)
+    a = line(w.pill, CARD + ".t1")
+    assert a["x"] == 0 and not a["moving"] and not a["flows"], a
+    motion("no-preference")
+    w.media(dict(LONG, title=TITLE + "!", key="다음"))
+    w.pill.wait_for_function(f"() => ({MOVING})() >= 1")
+    assert not w.errors, w.errors
+
+
 def test_panel_and_list(browser):
     w = start(browser)
     w.media(LONG, dict(YOUTUBE, title="둘째 카드의 제목도 길어서 " * 3))
@@ -207,4 +224,4 @@ def test_panel_and_list(browser):
 
 if __name__ == "__main__":
     main([test_short_titles_stay_still, test_long_titles_flow_and_come_back, test_updates_do_not_restart_it, test_paused_titles_rest_after_two_rounds, test_playing_titles_slow_down, test_only_the_visible_card_moves,
-          test_width_decides, test_right_to_left_flows_the_other_way, test_no_motion_when_turned_off, test_panel_and_list])
+          test_width_decides, test_right_to_left_flows_the_other_way, test_no_motion_when_turned_off, test_motion_turned_off_while_running, test_panel_and_list])

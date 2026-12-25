@@ -7,6 +7,7 @@ const TONE_SECONDS = 3;                 // 미디어 요소 없이 나는 소리
 const frames = new Map();               // 탭 → Map(프레임 → { port, state, at })
 const info = new Map();                 // 탭 → { level, active(마지막으로 소리 난 시각), loudSince, art, icon(보낸 그림 주소) }
 let app = null, lastTry = 0, pushTimer = 0, idleTimer = 0;
+let resting = false, restTimer = 0;     // 앱이 꺼져 있어 탭들의 음량을 원래대로 돌려 둔 동안 true
 
 /* 동의하기 전에는 탭 정보를 모으지도, 앱에 보내지도 않는다. 동의는 welcome.html에서 받는다.
    Firefox는 설치할 때 브라우저가 manifest의 data_collection_permissions를 보여 주고 직접 동의를 받는다. */
@@ -33,7 +34,7 @@ function clean(s){
   if (s.tone) return { tone: true };
   return {
     playing: !!s.playing, silent: !!s.silent, canSeek: !!s.canSeek, prev: !!s.prev, next: !!s.next,
-    position: number(s.position, 1e7), duration: number(s.duration, 1e7), rate: number(s.rate, 16) || 1,
+    position: number(s.position, 1e7), duration: s.duration < 1e7 ? number(s.duration, 1e7) : 0, rate: number(s.rate, 16) || 1,
     title: text(s.title), artist: text(s.artist), frame: text(s.frame), art: typeof s.art === 'string' ? s.art : ''
   };
 }
@@ -55,12 +56,18 @@ function mayFetch(url, page){
 }
 
 /* ---------- 상태창 앱 ---------- */
+/* 앱이 꺼지거나 그만 보내기를 누르면 줄여 둔 음량을 되돌릴 방법이 없다. 그동안은 원래 크기로 들려주고, 다시 이어지면 정해 둔 음량으로 돌아간다. */
+const gainOf = id => resting || !agreed ? 1 : about(id).level / 100;
+function tellGain(){ for (const [id, list] of frames) for (const f of list.values()) f.port.postMessage({ do: 'gain', value: gainOf(id) }); }
+/* 앱이 스스로 다시 켜지거나 잠깐 끊긴 것이면 곧 인사(hello)가 온다. 그때까지는 그대로 둔다. */
+function restSoon(ms){ restTimer ||= setTimeout(() => { restTimer = 0; if (!resting){ resting = true; tellGain(); } }, ms); }
+function wake(){ clearTimeout(restTimer); restTimer = 0; if (resting){ resting = false; tellGain(); } }
 function agree(){
   if (agreed) return;
   agreed = true;
   lastTry = 0;
   // 페이지는 음량을 받으면 지금 상태를 다시 알린다
-  for (const [id, list] of frames) for (const f of list.values()) f.port.postMessage({ do: 'gain', value: about(id).level / 100 });
+  tellGain();
   refreshDownloads();
   push();
 }
@@ -75,16 +82,19 @@ function withdraw(){
   pushTimer = 0; downloadRevision++;
   for (const list of frames.values()) for (const f of list.values()) f.state = { none: true };
   for (const it of info.values()){ it.active = it.loudSince = 0; it.art = it.icon = ''; }
+  wake(); tellGain();
   if (app){ app.disconnect(); app = null; }
 }
 function connect(){
   if (!agreed || app || Date.now() - lastTry < 5000) return;
   lastTry = Date.now();
-  try { app = api.runtime.connectNative(HOST); } catch { app = null; return; }
+  try { app = api.runtime.connectNative(HOST); } catch { app = null; restSoon(8000); return; }
+  restSoon(8000);
   app.onMessage.addListener(onCommand);
   app.onDisconnect.addListener(() => {
     void api.runtime.lastError;         // 앱이 설치돼 있지 않으면 여기로 온다
     app = null;
+    restSoon(8000);
     if (frames.size) setTimeout(() => { if (frames.size) push(); }, 5500);
   });
 }
@@ -136,11 +146,17 @@ api.runtime.onConnect.addListener(port => {
   if (port.name !== 'media' || tab === undefined) return;
   if (!frames.has(tab)) frames.set(tab, new Map());
   frames.get(tab).set(frame, { port, state: { none: true }, at: Date.now() });
-  const host = hostOf(port.sender.tab.url);
-  Promise.resolve(store.get(levelKey(tab, host))).then(saved => {
-    const level = saved[levelKey(tab, host)] ?? 100;
-    about(tab).level = level; about(tab).host = host;
-    port.postMessage({ do: 'gain', value: level / 100 });
+  const host = hostOf(port.sender.tab.url), key = levelKey(tab, host);
+  // 확장이 업데이트되면 적어 둔 음량이 지워진다. 그때는 페이지에 걸려 있는 음량(gain)에서 이어 간다. bridge.js는 잇자마자 상태를 보낸다.
+  const first = new Promise(ok => port.onMessage.addListener(state => ok(Number.isFinite(state?.gain) ? Math.round(number(state.gain, 1) * 100) : 100)));
+  Promise.resolve(store.get(key)).then(async saved => {
+    const level = saved[key] ?? await first;
+    if (level !== 100 && saved[key] === undefined) store.set({ [key]: level });
+    const it = about(tab);
+    // 다른 사이트로 옮겨 갔다. 앞 사이트에서 소리가 났던 것은 잊는다.
+    if (it.host !== undefined && it.host !== host) it.active = it.loudSince = 0;
+    it.level = level; it.host = host;
+    port.postMessage({ do: 'gain', value: gainOf(tab) });
     push();
   }).catch(() => {});
   port.onMessage.addListener(state => {
@@ -201,14 +217,26 @@ function push(){
   }, 60);
 }
 
+/* 큰 그림은 줄여서 보낸다 */
+async function shrink(blob){
+  const image = await createImageBitmap(blob), scale = Math.min(1, 512 / Math.max(image.width, image.height));
+  const canvas = new OffscreenCanvas(Math.max(1, Math.round(image.width * scale)), Math.max(1, Math.round(image.height * scale)));
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+  image.close();
+  return canvas.convertToBlob({ type: 'image/webp', quality: .9 });
+}
+
 /* 앨범 그림과 사이트 아이콘. 앱이 직접 인터넷에 접속하지 않도록 브라우저 캐시에서 꺼내 넘겨준다. */
 async function sendPicture(type, id, url, page){
   let data = '';
   try {
     if (mayFetch(url, page)){
-      const blob = await (await fetch(url, { credentials: 'omit', cache: 'force-cache' })).blob();
+      let blob = await (await fetch(url, { credentials: 'omit', cache: 'force-cache' })).blob();
       let mime = blob.type.split(';')[0];
       if (!mime.startsWith('image/')){ await createImageBitmap(blob); mime = 'image/png'; }   // 종류를 잘못 알려 주는 서버
+      if (blob.size >= 600000 && blob.size < 50e6) blob = await shrink(blob), mime = blob.type;
       if (blob.size < 600000){
         const bytes = new Uint8Array(await blob.arrayBuffer());
         let bin = ''; for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
@@ -221,7 +249,9 @@ async function sendPicture(type, id, url, page){
 
 /* ---------- 앱이 시키는 일 ---------- */
 function onCommand(msg){
+  if (msg?.type === 'bye'){ restSoon(5000); return; }    // 앱이 꺼졌다
   if (msg?.type === 'hello'){           // 앱이 (다시) 켜졌다: 처음부터 다시 보낸다
+    wake();
     for (const it of info.values()) it.art = it.icon = '';
     refreshDownloads();
     push(); return;
@@ -233,7 +263,7 @@ function onCommand(msg){
     it.level = Math.max(0, Math.min(100, Math.round(msg.value)));
     if (Number.isNaN(it.level)) it.level = 100;
     store.set({ [levelKey(id, it.host)]: it.level });
-    for (const f of frames.get(id).values()) f.port.postMessage({ do: 'gain', value: it.level / 100 });
+    for (const f of frames.get(id).values()) f.port.postMessage({ do: 'gain', value: gainOf(id) });
     push();
   } else if (msg.do === 'mute') api.tabs.update(id, { muted: !!msg.value });
   else if (msg.do === 'close') api.tabs.remove(id);

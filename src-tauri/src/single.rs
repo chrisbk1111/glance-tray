@@ -45,7 +45,13 @@ pub fn release() {
 /// 이 앱의 자리와 예전 이름의 자리를 함께 갖는다. 예전 앱이 켜져 있으면 닫고, 나중에 켜지는 예전 앱은 자리가 찬 것을 보고 스스로 꺼진다.
 /// 예전 앱을 닫지 못하면(관리자 권한으로 켬) 상태창이 두 개 뜨지 않게 이쪽이 물러난다.
 fn take(new: &str, old: &str, close_old: impl FnOnce()) -> Option<[Only; 2]> {
-    let own = claim(new)?;
+    // 방금 끈 앱은 창이 사라진 뒤에도 잠깐 자리를 갖고 있다. 바로 다시 켰을 때 말없이 꺼지지 않게 조금 기다려 본다.
+    let own = (0..15).find_map(|i| {
+        if i > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        claim(new)
+    })?;
     close_old();
     for _ in 0..80 {
         if let Some(old) = claim(old) {
@@ -119,6 +125,19 @@ mod tests {
         let _stuck = claim(&old).unwrap();
         assert!(take(&new, &old, || ()).is_none());
         assert!(claim(&new).is_some());
+    }
+
+    /// 끄자마자 다시 켜면 꺼지는 중인 앱이 아직 자리를 갖고 있을 수 있다
+    #[test]
+    fn waits_for_an_app_that_is_just_quitting() {
+        let (new, old) = (name("quitting"), name("quitting-old"));
+        let running = Held(claim(&new).map(|o| [o, Only(None)]));
+        std::thread::spawn(move || {
+            let running = running;
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            drop(running);
+        });
+        assert!(take(&new, &old, || ()).is_some());
     }
 
     /// 관리자 권한으로 켠 앱의 뮤텍스는 보통 권한으로 열 수 없다. 그래도 켜져 있는 것으로 봐야 한다.

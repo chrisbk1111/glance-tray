@@ -9,8 +9,8 @@
 
 use crate::audio::Source;
 use crate::chromium::{self, tab_score};
-use crate::quit::{AWAY, DONE, ESSENTIAL, HIDDEN, MISSING};
-use crate::siteicon::{artist_pages, automation, document_cache, gecko_documents, history, host_of, names_site};
+use crate::quit::{AWAY, DONE, ESSENTIAL, HIDDEN, MISSING, UNSURE};
+use crate::siteicon::{artist_pages, automation, document_cache, gecko_documents, history, host_of, is_player_name, names_site};
 use std::time::Duration;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
@@ -36,14 +36,15 @@ pub fn close(source: &Source, title: &str, artist: &str, playing: bool, wait_ope
     if source.gecko {
         return gecko(&uia, source, title, artist, wait_open).unwrap_or(MISSING);
     }
-    if chromium(&uia, source, title, artist, playing) == Some(true) { DONE } else { MISSING }
+    match chromium::target(&uia, source.windows(), &history(source), title, artist, playing) {
+        Some(target) => if chromium(&uia, target) == Some(true) { DONE } else { MISSING },
+        None => UNSURE,
+    }
 }
 
 /* ---------- Chrome·Edge ---------- */
 
-fn chromium(uia: &IUIAutomation, source: &Source, title: &str, artist: &str, playing: bool) -> Option<bool> {
-    let chromium::Target { tab, front } =
-        chromium::target(uia, source.windows(), &history(source), title, artist, playing)?;
+fn chromium(uia: &IUIAutomation, chromium::Target { tab, front }: chromium::Target) -> Option<bool> {
     let button = chromium::close_button(uia, &tab)?;
     if has_size(&button) {
         invoke(&button)?;
@@ -77,8 +78,8 @@ fn gecko(uia: &IUIAutomation, source: &Source, title: &str, artist: &str, wait_o
         playing = artist_pages(&pages, title, artist).into_iter().map(|i| &docs[i]).collect();
     }
     if playing.is_empty() {
-        // "Hotmart Player"처럼 자기 이름만 알려 주는 끼워 넣은 플레이어
-        playing = docs.iter().filter(|d| host_of(&d.url).is_some_and(|h| names_site(title, &h))).collect();
+        // "Hotmart Player"처럼 자기 이름만 알려 주는 끼워 넣은 플레이어. 제목에 사이트 이름이 섞여 있을 뿐인 다른 곡은 아니다.
+        playing = docs.iter().filter(|d| host_of(&d.url).is_some_and(|h| names_site(title, &h) && is_player_name(title, &h))).collect();
     }
     // 제목이 같은 페이지가 여럿이어도 한 탭 안의 것이면 된다
     let mut found: Option<(IUIAutomationElement, HWND, &str)> = None;
@@ -87,12 +88,12 @@ fn gecko(uia: &IUIAutomation, source: &Source, title: &str, artist: &str, wait_o
             unsafe { e.CurrentAutomationId() }.is_ok_and(|id| id.to_string().starts_with("tabpanel-"))
         })?;
         match &found {
-            Some((other, ..)) if !same(uia, other, &panel) => return None,
+            Some((other, ..)) if !same(uia, other, &panel) => return Some(UNSURE),
             Some(_) => {}
             None => found = Some((panel, doc.window, &doc.title)),
         }
     }
-    let (panel, window, name) = found?;
+    let Some((panel, window, name)) = found else { return Some(UNSURE) };
     // 탭 칸은 제목 글자로 이어져 있다. 아이콘만 보이는 탭(Zen 필수 탭 등)은 이어져 있지 않아 닫지 않는다.
     let label = || unsafe { panel.CurrentLabeledBy() }.ok();
     let Some(tab) = label().and_then(|l| above(uia, &l, |e| class(e).contains("tabbrowser-tab"))) else {

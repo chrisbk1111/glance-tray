@@ -178,6 +178,10 @@ fn run(app: AppHandle, uia: IUIAutomation, cond: IUIAutomationCondition, walker:
                 jobs.push(Job { key: format!("download:{key}"), app, name, value, info: None });
             }
         }
+        // 화면이 들을 준비가 되기 전의 진행률은 아직 보내지 않은 것으로 둔다
+        if !app.state::<crate::Shared>().screen.ready() {
+            jobs.clear();
+        }
         for j in &jobs {
             if icons_sent.insert(j.app.clone()) {
                 crate::media::emit_icon(&app, &j.app);

@@ -153,6 +153,13 @@ class TBBUTTONINFO(C.Structure):
                 ("data", C.c_void_p), ("text", C.c_void_p), ("n", C.c_int)]
 
 
+class COPYDATA(C.Structure):
+    _fields_ = [("kind", C.c_void_p), ("size", W.DWORD), ("data", C.c_void_p)]
+
+    def fields(self):
+        return self.kind, self.size, self.data
+
+
 def rect(h):
     r = W.RECT()
     u.GetWindowRect(W.HWND(h), C.byref(r))
@@ -178,7 +185,8 @@ class Desktop:
         assert self.handle, C.get_last_error()
         self.size = u.GetSystemMetrics(0), u.GetSystemMetrics(1)
         self.jobs, self.bar, self.tray, self.list = queue.Queue(), None, None, None
-        self.proc = PROC(lambda *a: u.DefWindowProcW(*a))
+        self.takes_icons, self.icons = False, []       # 알림 영역 아이콘을 받아 주는지, 받은 요청 (할 일, 받아 줬는지)
+        self.proc = PROC(self.answer)
         threading.Thread(target=self.run, daemon=True).start()
 
     def run(self):
@@ -186,6 +194,18 @@ class Desktop:
         for n in ("Shell_TrayWnd", "TrayNotifyWnd", "Windows.UI.Composition.DesktopWindowContentBridge"):
             u.RegisterClassW(C.byref(WNDCLASS(proc=self.proc, name=n)))
         self.serve()
+
+    def answer(self, h, msg, w, l):
+        """Windows는 알림 영역 아이콘을 넣고 빼는 요청(Shell_NotifyIcon)을 작업 표시줄에 WM_COPYDATA로 보낸다. 앞의 두 수는 표시와 할 일(0 넣기, 1 바꾸기, 2 빼기)."""
+        if msg == 0x4A and h == self.bar:
+            kind, size, data = C.cast(l, C.POINTER(COPYDATA)).contents.fields()
+            if kind == 1 and size >= 8:
+                what = C.cast(data, C.POINTER(W.DWORD))[1]
+                # 넣은 적이 없는 아이콘을 바꾸거나 빼려 하면 진짜처럼 거절한다
+                took = self.takes_icons and (what == 0 or (0, True) in self.icons)
+                self.icons.append((what, took))
+                return int(took)
+        return u.DefWindowProcW(h, msg, w, l)
 
     def serve(self):
         msg = W.MSG()
@@ -1168,6 +1188,22 @@ def test_waits_for_the_taskbar_at_sign_in(app):
     beside_tray(app)
 
 
+def test_tray_icon_when_explorer_was_busy(app):
+    """로그인 직후처럼 탐색기가 바쁘면 알림 영역 아이콘을 넣지 못한다. 그대로 두면 메뉴를 열 수도, 앱을 끌 수도 없다."""
+    desk = app.desk
+    desk.icons.clear()
+    app = app()
+    app.pill()
+    until(lambda: (0, False) in desk.icons, "아이콘을 넣으려 함")
+    desk.takes_icons = True
+    try:
+        until(lambda: (0, True) in desk.icons, "아이콘을 다시 넣음", 15)
+        time.sleep(9)
+        assert desk.icons.count((0, True)) == 1, f"들어간 뒤에는 다시 넣지 않는다: {desk.icons}"
+    finally:
+        desk.takes_icons = False
+
+
 def test_broken_settings_file(app):
     app = app(settings='{"mode":"B","place":"desk","desk_pos":[300,')
     app.pill()
@@ -1550,7 +1586,7 @@ def version():
 
 TESTS = [test_classic_buttons_of_any_kind, test_classic_buttons_not_read_yet, test_text_follows_the_taskbar_color, test_long_titles_rest_while_out_of_sight, test_slides_quickly_and_smoothly, test_stays_put_while_the_taskbar_is_cloaked, test_follows_apps_opening_and_closing, test_sits_beside_the_tray, test_makes_room_for_argus, test_makes_room_for_every_kind_of_window, test_app_buttons_push_the_pill,
          test_moves_with_an_auto_hiding_taskbar, test_open_list_follows_the_pill, test_second_launch_leaves_quietly, test_takes_over_from_the_old_app, test_takes_over_from_an_earlier_id, test_installer_can_close_every_copy, test_about_window, test_connect_window, test_comes_back_after_explorer_restarts, test_waits_for_the_taskbar_at_sign_in,
-         test_broken_settings_file, test_saved_place_on_the_screen, test_hides_when_nothing_plays, test_browser_disconnects_and_returns, test_without_windows_media, test_real_player, test_two_players_of_one_app,
+         test_tray_icon_when_explorer_was_busy, test_broken_settings_file, test_saved_place_on_the_screen, test_hides_when_nothing_plays, test_browser_disconnects_and_returns, test_without_windows_media, test_real_player, test_two_players_of_one_app,
          test_frozen_player_does_not_stop_others, test_log_is_opt_in,
          test_page_cannot_reach_out, test_language_from_the_menu, test_hide_and_show_again, test_sleep_timer, test_sleep_timer_leaves_hidden_apps_alone]
 

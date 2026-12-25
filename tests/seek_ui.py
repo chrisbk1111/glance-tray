@@ -31,7 +31,7 @@ const Player = window.Player = class {
   state(){
     const position = this.told + (this.playing ? (Date.now() - this.toldAt)/1000*this.rate : 0);
     return { id:this.id, key:this.id+'|'+this.song, app:this.id, name:this.id, browser:false, youtube:false, site:null, volume:null,
-      title:this.song, artist:'', playing:this.playing, position, duration:LEN, rate:this.mute ? undefined : this.rate, updated:this.toldAt, canSeek:true, tab:false, buttons:null };
+      title:this.song, artist:'', playing:this.playing, position, duration:LEN, rate:this.mute ? undefined : this.rate, updated:this.toldAt, canSeek:!this.locked, tab:false, buttons:null };
   }
 };
 window.poll = () => fire('media', Object.values(players).map(p => p.state()));
@@ -134,6 +134,25 @@ def test_playback_rate(browser):
     assert not w.errors, w.errors
 
 
+def test_drag_ends_while_seeking_is_off(browser):
+    """막대를 끄는 사이 광고처럼 이동할 수 없는 구간이 되어도, 놓은 뒤에는 막대가 다시 흐른다"""
+    w = Windows(browser, PLAYERS)
+    page = w.pill
+    page.evaluate("() => { new Player('ad'); poll(); setInterval(poll, 500); }")
+    w.input("click")
+    page.wait_for_function("seen.ad?.length > 2")
+    page.evaluate("() => { press('ad', 200, ['start', 'move']); players.ad.locked = true; poll(); }")
+    page.evaluate("() => press('ad', 220, ['end'])")
+    start = page.evaluate("Date.now()")
+    page.evaluate("() => { players.ad.locked = false; }")
+    page.wait_for_timeout(2500)
+    page.evaluate("() => fire('ui-hello')")                         # 지금 위치를 보내게 한다
+    page.wait_for_timeout(100)
+    assert page.evaluate("players.ad.asked") == []
+    assert off(page, "ad", start + 1200) < 1, off(page, "ad", start + 1200)
+    assert not w.errors, w.errors
+
+
 def test_long_video(browser):
     w = Windows(browser)
     def send(position, duration):
@@ -215,4 +234,4 @@ def test_drag(browser):
 
 
 if __name__ == "__main__":
-    main([test_seek, test_playback_rate, test_long_video, test_drag])
+    main([test_seek, test_playback_rate, test_long_video, test_drag, test_drag_ends_while_seeking_is_off])

@@ -189,8 +189,56 @@ def test_everything_is_sent_again_when_the_app_restarts(browser):
     assert not page.errors, page.errors
 
 
+def test_volume_comes_back_when_the_app_is_gone(browser):
+    """앱이 꺼지면 줄여 둔 탭을 되돌릴 방법이 없다. 원래 크기로 들려주다가, 앱이 다시 이어지면 정해 둔 음량으로 돌아간다."""
+    page = background(browser)
+    page.evaluate("() => { window.a = page(1); a.onMessage.fire(playing()); }")
+    page.wait_for_timeout(200)
+    gains = "a.got.filter(m => m.do === 'gain').map(m => m.value)"
+    page.evaluate("() => { app.onMessage.fire({type:'hello'}); app.onMessage.fire({tab:1, do:'volume', value:30}); a.got.length = 0; }")
+    # 앱이 스스로 다시 켜지는 동안은 그대로 둔다
+    page.evaluate("() => app.onMessage.fire({type:'bye'})")
+    page.wait_for_timeout(3000)
+    page.evaluate("() => app.onMessage.fire({type:'hello'})")
+    page.wait_for_timeout(5500)
+    assert page.evaluate(gains) == []
+    page.evaluate("() => app.onMessage.fire({type:'bye'})")
+    page.wait_for_timeout(5300)
+    assert page.evaluate(gains) == [1]
+    # 그 사이에 새로 연 같은 사이트의 페이지도 원래 크기
+    page.evaluate("() => { window.b = page(1, {}, 7); b.onMessage.fire(playing()); }")
+    page.wait_for_timeout(200)
+    assert page.evaluate("b.got.filter(m => m.do === 'gain').map(m => m.value)") == [1]
+    page.evaluate("() => app.onMessage.fire({type:'hello'})")
+    page.wait_for_timeout(200)
+    assert page.evaluate(gains) == [1, .3] and page.evaluate("last().map(t => t.level)") == [30]
+    # 그만 보내기는 바로 되돌리고, 다시 동의하면 정해 둔 음량으로
+    page.evaluate("() => chrome.storage.local.set({agreed:false})")
+    assert page.evaluate(gains) == [1, .3, 1]
+    page.evaluate("() => chrome.storage.local.set({agreed:true})")
+    page.wait_for_timeout(200)
+    assert page.evaluate(gains) == [1, .3, 1, .3]
+    # 앱이 지워지는 등 중계 프로그램이 아예 켜지지 않아도 되돌린다
+    page.evaluate("() => { chrome.runtime.connectNative = () => { throw new Error('no host'); }; const old = app; app = null; old.onDisconnect.fire(); }")
+    page.wait_for_timeout(8300)
+    assert page.evaluate(gains) == [1, .3, 1, .3, 1]
+    assert not page.errors, page.errors
+
+
+def test_big_pictures_are_made_smaller(browser):
+    page = background(browser)
+    page.evaluate("""async () => { const c = new OffscreenCanvas(1400, 700), x = c.getContext('2d'), d = x.createImageData(1400, 700);
+      for (let i = 0; i < d.data.length; i++) d.data[i] = i % 4 === 3 ? 255 : Math.random() * 256;
+      x.putImageData(d, 0, 0); const big = await c.convertToBlob(); window.size = big.size; window.fetch = async () => ({ blob: async () => big });
+      window.a = page(1); a.onMessage.fire(playing({art:'https://cdn.example.net/a.png'})); }""")
+    page.wait_for_function("toApp.some(m => m.type === 'art')")
+    size, art = page.evaluate("""async () => { const { data } = toApp.find(m => m.type === 'art'); const i = new Image(); i.src = data; await i.decode(); return [size, [i.naturalWidth, i.naturalHeight, data.length < 800000]]; }""")
+    assert size > 600000 and art == [512, 256, True]
+    assert not page.errors, page.errors
+
+
 PAGE_WORLD = """
-window.states = []; addEventListener('taskbar-status:state', e => states.push(JSON.parse(e.detail)));
+window.states = []; addEventListener('glance-tray:state', e => states.push(JSON.parse(e.detail)));
 window.tell = msg => dispatchEvent(new CustomEvent('taskbar-status:do', { detail: typeof msg === 'string' ? msg : JSON.stringify(msg) }));
 /* 소리 없는 WAV */
 window.wav = seconds => { const n = 8000 * seconds, b = new DataView(new ArrayBuffer(44 + n)); const s = (at, t) => [...t].forEach((c, i) => b.setUint8(at + i, c.charCodeAt(0)));
@@ -215,6 +263,68 @@ def test_page_volume_is_a_multiplier(browser):
     page.evaluate("tell({do:'seek', value:12})")
     page.wait_for_function("Math.abs(states.at(-1).position - 12) < .5")
     assert page.evaluate("states.at(-1).playing") is False
+
+
+def test_a_video_that_is_loading_is_still_playing(browser):
+    """이동하거나 받느라 잠깐 끊긴 사이에 누른 일시정지가 재생으로 바뀌면 안 된다. 생방송의 가짜 길이는 알리지 않는다."""
+    page = browser.new_page(viewport={"width": 300, "height": 200})
+    page.goto(BLANK)
+    page.evaluate("s => (0, eval)(s)", PAGE_WORLD + (EXT / "page.js").read_text(encoding="utf-8"))
+    page.mouse.click(100, 100)
+    page.evaluate("() => { window.el = new Audio(wav(30)); el.muted = true; document.body.append(el); }")
+    page.wait_for_function("states.some(s => s.duration === 30)")
+    assert page.evaluate("states.at(-1).playing") is False
+    page.evaluate("() => el.play()")
+    page.wait_for_function("states.at(-1).playing && el.played.length")
+    page.evaluate("() => { Object.defineProperty(el, 'readyState', { get: () => 1, configurable: true }); states.length = 0; el.dispatchEvent(new Event('playing')); }")
+    page.wait_for_function("states.length")
+    assert page.evaluate("states.at(-1).playing") is True
+    page.evaluate("tell({do:'toggle'})")
+    page.wait_for_function("el.paused")
+    page.evaluate("() => { Object.defineProperty(el, 'duration', { get: () => 2 ** 30 }); states.length = 0; el.dispatchEvent(new Event('durationchange')); }")
+    page.wait_for_function("states.length")
+    assert page.evaluate("[states.at(-1).duration, states.at(-1).canSeek, states.at(-1).playing]") == [0, False, False]
+
+
+def test_web_audio_made_with_new_is_turned_down_once(browser):
+    page = browser.new_page(viewport={"width": 300, "height": 200})
+    page.goto(BLANK)
+    page.evaluate("s => (0, eval)(s)", PAGE_WORLD + (EXT / "page.js").read_text(encoding="utf-8"))
+    out = page.evaluate("""() => { const real = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'volume'); const c = new AudioContext();
+      const a = new Audio(), b = new Audio(); const n = new MediaElementAudioSourceNode(c, { mediaElement: a }); c.createMediaElementSource(b);
+      tell({do:'gain', value:.5}); return [n instanceof MediaElementAudioSourceNode, n instanceof AudioNode, n.mediaElement === a, a.volume, b.volume]; }""")
+    assert out == [True, True, True, 1, 1]
+
+
+def test_pages_kept_for_going_back_connect_again(browser):
+    page = browser.new_page(viewport={"width": 300, "height": 200})
+    page.goto(BLANK)
+    page.evaluate("""code => { const hub = () => { const f = []; return { addListener: x => f.push(x), fire: (...a) => f.forEach(x => x(...a)) }; };
+      window.ports = []; const chrome = { runtime: { id:'x', connect(){ const p = { sent:[], open:true, onMessage:hub(), onDisconnect:hub(), disconnect(){ p.open = false; },
+        postMessage(m){ if (!p.open) throw new Error('closed'); p.sent.push(m); } }; ports.push(p); return p; } } };
+      new Function('globalThis', 'chrome', code)({}, chrome);
+      dispatchEvent(new CustomEvent('glance-tray:state', { detail: JSON.stringify({ gain:1, playing:true, title:'노래' }) }));
+      dispatchEvent(new PageTransitionEvent('pagehide', { persisted:true })); dispatchEvent(new PageTransitionEvent('pageshow', { persisted:true })); }""",
+      (EXT / "bridge.js").read_text(encoding="utf-8"))
+    assert page.evaluate("ports.map(p => [p.open, p.sent.map(m => m.title)])") == [[False, ["노래"]], [True, ["노래"]]]
+
+
+def test_moving_to_another_site_forgets_the_sound(browser):
+    """소리가 났던 사이트에서 소리 없는 다른 사이트로 옮기면 카드가 남지 않는다"""
+    page = background(browser)
+    page.evaluate("() => { window.a = page(1); a.onMessage.fire(playing()); }")
+    page.wait_for_timeout(200)
+    assert page.evaluate("last().length") == 1
+    page.evaluate("() => { a.onDisconnect.fire(); window.b = page(1, { url:'https://quiet.example.net/', audible:false }); b.onMessage.fire(playing({title:'배경', silent:true})); }")
+    page.wait_for_timeout(300)
+    assert page.evaluate("last()") == []
+    # 같은 사이트 안에서 옮긴 것은 그대로
+    page.evaluate("() => { b.onDisconnect.fire(); window.c = page(1); c.onMessage.fire(playing()); }")
+    page.wait_for_timeout(200)
+    page.evaluate("() => { c.onDisconnect.fire(); window.d = page(1, { url:'https://music.example.com/next', audible:false }); d.onMessage.fire(playing({title:'다음', playing:false})); }")
+    page.wait_for_timeout(300)
+    assert page.evaluate("last().map(t => t.name)") == ["다음"]
+    assert not page.errors, page.errors
 
 
 def test_pause_never_starts_anything(browser):
@@ -387,9 +497,56 @@ def test_other_sites_keep_their_buttons(browser):
     assert page.evaluate("[states.at(-1).prev, states.at(-1).next, clicks]") == [False, False, 0]
 
 
+def test_updating_the_extension_keeps_the_volume(browser):
+    """확장이 업데이트되면 열려 있던 탭에는 옛 bridge.js가 끊긴 채 남고 새것이 하나 더 들어온다.
+    둘이 서로 다른 음량을 시키면 소리가 1초에 열 번씩 커졌다 작아졌다 한다 (진짜 Chrome에서 확인)."""
+    read = lambda path: path.read_text(encoding="utf-8")
+    bridge, script, before = read(EXT / "bridge.js"), read(EXT / "page.js"), EXT.parent / "tests/old"
+    for old, old_script in ((read(before / "bridge-0.1.8.js"), read(before / "page-0.1.8.js")), (bridge, script)):
+        page = browser.new_page(viewport={"width": 300, "height": 200})
+        page.goto(BLANK)
+        page.evaluate("s => (0, eval)(s)", PAGE_WORLD + old_script)
+        page.evaluate("""() => { window.told = []; addEventListener('taskbar-status:do', e => { const m = JSON.parse(e.detail); if (m.do === 'gain') told.push(m.value); });
+          window.inject = code => { const hub = () => { const fns = []; return { addListener: f => fns.push(f), fire: (...a) => fns.forEach(f => f(...a)) }; };
+            const port = { sent: [], onMessage: hub(), onDisconnect: hub(), postMessage: m => port.sent.push(m) };
+            const chrome = { runtime: { id: 'x', connect(){ if (!this.id) throw new Error('Extension context invalidated.'); return port; } } };
+            new Function('globalThis', 'chrome', code)({}, chrome); return { port, chrome }; }; }""")
+        page.evaluate("code => { window.before = inject(code); window.el = new Audio(wav(30)); el.muted = true; document.body.append(el); }", old)
+        page.wait_for_function("before.port.sent.length")
+        page.evaluate("() => before.port.onMessage.fire({do:'gain', value:.4})")
+        page.wait_for_function("before.port.sent.at(-1).gain === .4")
+        page.evaluate("() => { delete before.chrome.runtime.id; before.port.onDisconnect.fire(); told.length = 0; }")
+        page.evaluate("code => { window.after = inject(code); }", bridge)
+        page.evaluate("s => (0, eval)(s)", script)
+        page.wait_for_function("after.port.sent.length")
+        page.wait_for_timeout(300)
+        assert page.evaluate("[after.port.sent.at(-1).gain, told]") == [.4, []], "새것은 줄여 둔 음량을 그대로 이어받는다"
+        page.evaluate("() => { after.port.onMessage.fire({do:'gain', value:.7}); }")
+        page.wait_for_timeout(1200)
+        got = page.evaluate("[after.port.sent.at(-1).gain, told]")
+        assert got == [.7, [.7]], f"옛것이 끼어들지 않는다: {got}"
+        page.close()
+
+
+def test_level_survives_an_extension_update(browser):
+    """업데이트하면 탭마다 적어 둔 음량(storage.session)이 지워진다. 페이지가 알려 주는 지금 음량에서 이어 가야 갑자기 커지지 않는다."""
+    page = background(browser)
+    page.evaluate("() => { window.a = page(1); a.onMessage.fire(playing({gain:.4})); window.b = page(2); b.onMessage.fire(playing({gain:'x'})); }")
+    page.wait_for_timeout(200)
+    assert page.evaluate("[a.got, b.got].map(g => g.filter(m => m.do === 'gain').map(m => m.value))") == [[.4], [1]]
+    assert page.evaluate("last().map(t => t.level)") == [40, 100]
+    # 적어 둔 것이 있으면 그것이 먼저다. 새로 연 페이지는 늘 100%에서 시작한다.
+    page.evaluate("() => { window.c = page(1); c.onMessage.fire(playing({gain:1})); }")
+    page.wait_for_timeout(200)
+    assert page.evaluate("[c.got.map(m => m.value), last().map(t => t.level)]") == [[.4], [40, 100]]
+    assert not page.errors, page.errors
+
+
 TESTS = [test_each_tab_gets_its_own_card_and_commands, test_nothing_is_sent_before_the_user_agrees,
          test_the_welcome_page_opens_only_when_needed, test_welcome_page, test_odd_values_from_a_page_are_cleaned, test_pictures_are_not_fetched_from_the_home_network,
-         test_everything_is_sent_again_when_the_app_restarts, test_page_volume_is_a_multiplier, test_pause_never_starts_anything,
+         test_everything_is_sent_again_when_the_app_restarts, test_updating_the_extension_keeps_the_volume, test_level_survives_an_extension_update, test_page_volume_is_a_multiplier, test_pause_never_starts_anything,
+         test_volume_comes_back_when_the_app_is_gone, test_big_pictures_are_made_smaller,
+         test_a_video_that_is_loading_is_still_playing, test_web_audio_made_with_new_is_turned_down_once, test_pages_kept_for_going_back_connect_again, test_moving_to_another_site_forgets_the_sound,
          test_youtube_shorts_buttons, test_youtube_shorts_pause_is_checked, test_youtube_video_buttons, test_other_sites_keep_their_buttons]
 if __name__ == "__main__":
     main(TESTS)

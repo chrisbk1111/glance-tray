@@ -46,7 +46,7 @@ impl Source {
         let (browser, gecko) = (known.is_some(), known.as_ref().is_some_and(|b| b.gecko));
         let name = known.map(|b| b.name).or_else(|| {
             path.as_ref()
-                .map(|_| exe.trim_end_matches(".exe").to_owned())
+                .map(|_| without_exe(exe).to_owned())
                 .or_else(|| crate::appicon::store_name(id))
         });
         Self {
@@ -118,26 +118,15 @@ impl Source {
         if level.is_some_and(|v| v > 100) || (level.is_none() && muted.is_none()) {
             return false;
         }
-        let mut changed = false;
-        for stream in self.controls(sessions) {
-            unsafe {
-                let v = &stream.volume;
-                if let Some(l) = level {
-                    if v.SetMasterVolume(l as f32 / 100., std::ptr::null())
-                        .is_err()
-                    {
-                        return false;
-                    }
-                }
-                if let Some(m) = muted {
-                    if v.SetMute(m, std::ptr::null()).is_err() {
-                        return false;
-                    }
-                }
+        change_all(self.controls(sessions), |stream| unsafe {
+            if let Some(l) = level {
+                stream.volume.SetMasterVolume(l as f32 / 100., std::ptr::null())?;
             }
-            changed = true;
-        }
-        changed
+            match muted {
+                Some(m) => stream.volume.SetMute(m, std::ptr::null()),
+                None => Ok(()),
+            }
+        })
     }
 
     /// 이 앱의 프로세스인지
@@ -186,6 +175,24 @@ impl Source {
         self.browser
             && !title.trim().is_empty()
             && self.windows().iter().any(|(_, window)| youtube_title(window, title))
+    }
+}
+
+/// 하나가 안 되어도 나머지는 바꾼다. 하나라도 바꿨으면 true.
+fn change_all<T>(list: impl Iterator<Item = T>, change: impl Fn(T) -> windows::core::Result<()>) -> bool {
+    list.fold(false, |changed, one| change(one).is_ok() || changed)
+}
+
+/// 일을 맡은 스레드에서 Windows 기능을 쓰기 전에 부른다. 빠뜨리면 처음 쓰는 스레드에서만 아이콘이나 창 찾기가 실패한다.
+pub fn com_ready() {
+    unsafe { _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+}
+
+/// 실행 파일 이름에서 .exe를 뗀다. .EXE로 적는 프로그램도 있다.
+pub fn without_exe(file: &str) -> &str {
+    match file.len().checked_sub(4).and_then(|at| file.split_at_checked(at)) {
+        Some((name, end)) if end.eq_ignore_ascii_case(".exe") => name,
+        _ => file,
     }
 }
 
@@ -365,6 +372,28 @@ mod tests {
             aumid: Some("Vendor_123!Music".into())
         }));
         assert!(!source.set(&[], Some(23), None));
+    }
+
+    /// 앱이 소리를 여러 갈래로 낼 때, 그중 하나가 막 없어졌어도 나머지는 조절된다
+    #[test]
+    fn one_gone_output_does_not_stop_the_others() {
+        let run = |list: &[bool]| {
+            let done = std::cell::Cell::new(0);
+            let ok = change_all(list.iter(), |ok| {
+                done.set(done.get() + *ok as u32);
+                ok.then_some(()).ok_or(windows::Win32::Media::Audio::AUDCLNT_E_DEVICE_INVALIDATED.into())
+            });
+            (ok, done.get())
+        };
+        assert_eq!(run(&[false, true, true]), (true, 2));
+        assert_eq!(run(&[true, false]), (true, 1));
+        assert_eq!(run(&[false, false]), (false, 0));
+        assert_eq!(run(&[]), (false, 0));
+    }
+
+    #[test]
+    fn name_comes_without_the_extension() {
+        assert_eq!(["foobar2000.exe", "GOM64.EXE", "a.exe.Exe", "exe", "이름"].map(without_exe), ["foobar2000", "GOM64", "a.exe", "exe", "이름"]);
     }
 
     #[test]

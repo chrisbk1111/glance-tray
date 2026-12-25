@@ -188,7 +188,7 @@ fn registered(exe: &str) -> Option<Browser> {
             if !command_exe(&command).eq_ignore_ascii_case(exe) {
                 return None;
             }
-            let file = exe.rsplit('\\').next()?.trim_end_matches(".exe");
+            let file = crate::audio::without_exe(exe.rsplit('\\').next()?);
             let name = text(root, &key).filter(|n| !n.is_empty()).unwrap_or(file.to_string());
             Some(Browser { name, gecko: Path::new(exe).with_file_name("application.ini").exists() })
         })

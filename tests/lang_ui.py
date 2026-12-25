@@ -76,12 +76,12 @@ WORDS = {
                paused="Paused", closing="Closing…", tab="Close tab", scope="Volume applies to all of Zen", app="Close Player", stopped="Paused at 40%", running="In progress",
                to="To", speed="Speed", resume="Resume", cancel="Cancel", error="Didn't work", done="Done", dismiss="Dismiss", hide="Hide Zen", undo="Bring it back", hidden="Only hidden apps", nap="Pausing in 117 min", working="Setup is working", untitled="Untitled",
                hints=["Can't tell which window", "The app wants you", "still playing", "no open window", "Couldn't close it"],
-               tabs=["the sidebar is hidden", "Essential tabs", "another space", "Couldn't close the tab"], sidebar="Open Zen's sidebar", download="Downloading in Chrome"),
+               tabs=["the sidebar is hidden", "Essential tabs", "another space", "can't tell which tab", "Couldn't close the tab"], sidebar="Open Zen's sidebar", download="Downloading in Chrome"),
     "ko": dict(idle="재생 중인 미디어가 없어요", site="치지직", tip="휠로 조절", muted="음소거", failed="음량 변경 실패", waiting="오디오 연결 대기", playing="재생 중",
                paused="일시정지됨", closing="닫는 중…", tab="탭 닫기", scope="음량은 Zen 전체에 적용돼요", app="Player 끄기", stopped="40%에서 멈춤", running="진행 중",
                to="받는 곳", speed="속도", resume="계속", cancel="취소", error="제어 실패", done="완료", dismiss="닫기", hide="Zen 숨기기", undo="알림 영역 메뉴", hidden="숨긴 앱만", nap="117분 뒤 일시정지", working="Setup 작업 중", untitled="제목 없음",
                hints=["어느 창인지 몰라", "앱에서 닫을지", "아직 재생 중", "열린 창이 없어", "끄지 못했어요"],
-               tabs=["사이드바가 접혀", "필수 탭은", "다른 공간", "탭을 닫지 못했어요"], sidebar="Zen 사이드바를 펼치면", download="Chrome 다운로드 중"),
+               tabs=["사이드바가 접혀", "필수 탭은", "다른 공간", "확실하지 않아", "탭을 닫지 못했어요"], sidebar="Zen 사이드바를 펼치면", download="Chrome 다운로드 중"),
 }
 
 
@@ -145,7 +145,7 @@ def test_closing(browser):
             w.check(answer, want)
         w.media(SITE)
         w.settle()
-        for answer, want in zip(("hidden", "essential", "away", "missing"), t["tabs"]):
+        for answer, want in zip(("hidden", "essential", "away", "unsure", "missing"), t["tabs"]):
             close(answer)
             w.check(answer, want)
         # 사이드바를 펼치기를 기다리는 동안과 닫는 동안

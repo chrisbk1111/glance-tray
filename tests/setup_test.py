@@ -401,8 +401,13 @@ def test_leftovers_of_a_deleted_app(pc):
 def test_uninstall(pc):
     """켜 둔 채 제거해도 앱이 꺼지고, 자동 시작과 확장 연결 등록까지 없어진다. 다른 프로그램의 등록은 남는다."""
     def remove(*args):
+        # 확장을 연결해 둔 브라우저가 켜져 있으면 창 없는 중계도 같은 실행 파일을 잡고 있다
+        relay = subprocess.Popen([EXE, "manifest.json", GECKO], stdin=subprocess.PIPE, stdout=subprocess.PIPE, creationflags=NO_WINDOW)
+        assert relay.stdout.read(4), "중계가 앱에 연결됨"
+        start = time.time()
         assert pc.left(pc.launch("/S", *args, exe=EXE.with_name("uninstall.exe"))) == 0
         until(lambda: not EXE.parent.exists() and not pc.entries(), "제거")
+        assert time.time() - start < 10, f"제거에 {time.time() - start:.0f}초"
     def fill():
         pc.first()
         pc.pill()

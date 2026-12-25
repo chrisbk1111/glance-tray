@@ -180,7 +180,7 @@ def test_quit(browser):
     w.settle(50)
     assert "탭을 닫지 못했어요" in foot.inner_text()
     # 접힌 사이드바: 안내를 띄우고 펼칠 때까지 기다리는 명령을 한 번 더 보낸다. 이유가 있으면 그 이유를 보여 준다.
-    for answer, text in [("hidden", "사이드바가 접혀"), ("essential", "필수 탭은"), ("away", "다른 공간")]:
+    for answer, text in [("hidden", "사이드바가 접혀"), ("essential", "필수 탭은"), ("away", "다른 공간"), ("unsure", "확실하지 않아")]:
         w.pill.wait_for_timeout(2600 if answer == "hidden" else 4100)
         w.settle(50)
         w.pill.evaluate("a => { answer.close_cmd = a; calls = [] }", answer)

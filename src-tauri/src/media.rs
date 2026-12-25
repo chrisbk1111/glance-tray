@@ -25,7 +25,10 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionMediaProperties as Props,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
 };
-use windows::Storage::Streams::DataReader;
+use windows::Graphics::Imaging::{
+    BitmapAlphaMode, BitmapDecoder, BitmapEncoder, BitmapInterpolationMode, BitmapPixelFormat, BitmapTransform, ColorManagementMode, ExifOrientationMode,
+};
+use windows::Storage::Streams::{DataReader, DataWriter, InMemoryRandomAccessStream};
 use windows::Win32::Foundation::RPC_E_TIMEOUT;
 use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
@@ -88,6 +91,7 @@ pub fn start(app: AppHandle, link: Link) -> Sender<Cmd> {
         unsafe {
             let _ = RoInitialize(RO_INIT_MULTITHREADED);
         }
+        app.state::<crate::Shared>().screen.wait(Duration::from_secs(30));
         run(app, link, rx);
     });
     tx
@@ -291,6 +295,7 @@ fn run(app: AppHandle, link: Link, rx: Receiver<Cmd>) {
     let mut next_poll = Instant::now() + interval;
     // 잠들기 타이머가 울린 뒤, 확장 프로그램이 알려 준 탭까지 살필 때
     let mut quiet_tabs: Option<Instant> = None;
+    let mut hush: Option<Hush> = None;
     loop {
         let cmd = rx.recv_timeout(next_poll.saturating_duration_since(Instant::now()));
         if cmd.is_ok() {
@@ -337,20 +342,24 @@ fn run(app: AppHandle, link: Link, rx: Receiver<Cmd>) {
         }
         let shared = app.state::<crate::Shared>();
         if shared.sleep.due(Instant::now()) {
-            for (sid, s) in sessions(&mut mgr, &mut slots, &mut frozen) {
-                let id = app_of(&sid);
-                let name = sources.get(id).and_then(|s| s.name.clone());
-                let playing = s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).is_ok_and(|p| p == Status::Playing);
-                if playing && !shared.settings.lock().unwrap().hides(id, name.as_deref()) {
-                    let _ = apply(&s, &mut frozen, id, "pause", None);
-                }
-            }
+            hush = Some(Hush::new(Instant::now()));
             quiet_tabs = Some(Instant::now() + Duration::from_secs(1));
-            sent.hurry(Instant::now());
             // 메뉴는 창을 만든 스레드에서만 고친다. 여기서 기다리면 서로 기다리게 될 수 있다.
             let handle = app.clone();
             let _ = app.run_on_main_thread(move || crate::sleep_changed(&handle));
         }
+        if let Some(h) = hush.as_mut() {
+            for (sid, s) in sessions(&mut mgr, &mut slots, &mut frozen) {
+                let id = app_of(&sid);
+                let name = sources.get(id).and_then(|s| s.name.clone());
+                let playing = s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).is_ok_and(|p| p == Status::Playing);
+                if playing && h.wants(&sid) && !shared.settings.lock().unwrap().hides(id, name.as_deref()) {
+                    h.told(&sid, &apply(&s, &mut frozen, id, "pause", None));
+                }
+            }
+            sent.hurry(Instant::now());
+        }
+        hush.take_if(|h| h.over(Instant::now()));
         // Windows가 대표 하나만 알려 주는 브라우저의 나머지 탭. 위에서 멈춘 탭이 멈췄다고 알려 올 시간을 준 뒤에 본다.
         if quiet_tabs.take_if(|t| Instant::now() >= *t).is_some() {
             for b in link.browsers() {
@@ -371,6 +380,7 @@ fn run(app: AppHandle, link: Link, rx: Receiver<Cmd>) {
         let mut states = Vec::new();
         let list = sessions(&mut mgr, &mut slots, &mut frozen);
         let mut needs_audio = false;
+        tabs.forget(|id| list.iter().any(|(sid, _)| sid == id));
         for (sid, s) in list {
             let (mut state, props) = match read(&s, &mut frozen, app_of(&sid)) {
                 Ok(v) => v,
@@ -504,7 +514,16 @@ impl Tabs {
             return false;
         }
         // 탭 소식이 한 박자 늦을 수 있어 조금 기다렸다가, 그래도 모르는 재생(시크릿 창 등)이면 보여 준다
-        self.strangers.entry(sid.to_string()).or_insert_with(Instant::now).elapsed() < Duration::from_secs(3)
+        self.just_seen(sid, Instant::now())
+    }
+
+    fn just_seen(&mut self, sid: &str, now: Instant) -> bool {
+        now.duration_since(*self.strangers.entry(sid.to_string()).or_insert(now)) < Duration::from_secs(3)
+    }
+
+    /// 없어진 재생을 잊는다. 틀어 둔 시간으로 정하면 오래 본 영상의 카드가 다시 3초 숨는다.
+    fn forget(&mut self, on: impl Fn(&str) -> bool) {
+        self.strangers.retain(|sid, _| on(sid));
     }
 
     fn read(&mut self, app: &AppHandle, link: &Link, linked: &[(Source, link::Browser)]) -> Vec<MediaState> {
@@ -530,7 +549,6 @@ impl Tabs {
         }
         self.arts.retain(|id, _| out.iter().any(|s| &s.id == id));
         self.icons.retain(|id, _| out.iter().any(|s| &s.id == id));
-        self.strangers.retain(|_, since| since.elapsed() < Duration::from_secs(3600));
         out
     }
 }
@@ -557,7 +575,7 @@ fn tab_state(source: &Source, browser: &link::Browser, tab: &Tab) -> MediaState 
         artist: tab.artist.clone(),
         playing: tab.playing,
         position: tab.position_now(),
-        duration: tab.duration,
+        duration: real_length(tab.duration),
         rate: rate_of(Some(tab.rate)),
         updated: tab.at,
         can_seek: tab.can_seek,
@@ -580,6 +598,40 @@ pub fn icon(app_id: &str) -> MediaIcon {
             app: app_id.to_string(), url: None, rgba: Some(base64(&px)), w, h,
         },
         None => MediaIcon { app: app_id.to_string(), url: None, rgba: None, w: 0, h: 0 },
+    }
+}
+
+/* ---------- 잠들기 타이머가 울렸을 때 ---------- */
+
+/// 재생마다 일시정지를 한 번 시킨다. 곡이 넘어가는 순간처럼 앱이 받아들이지 않으면 잠깐 동안 다시 시킨다.
+/// 받아들인 것에는 다시 시키지 않는다. 그 뒤에 재생을 누른 것은 사람이다.
+struct Hush {
+    until: Instant,
+    done: HashSet<String>,
+}
+
+impl Hush {
+    fn new(now: Instant) -> Self {
+        Hush { until: now + Duration::from_secs(5), done: HashSet::new() }
+    }
+
+    fn wants(&self, sid: &str) -> bool {
+        !self.done.contains(sid)
+    }
+
+    fn told(&mut self, sid: &str, answer: &windows::core::Result<bool>) {
+        // 대답이 없는 앱에는 이미 시켜 두었고, 앱이 풀리면 전해진다
+        let sent = match answer {
+            Ok(accepted) => *accepted,
+            Err(e) => e.code() == RPC_E_TIMEOUT,
+        };
+        if sent {
+            self.done.insert(sid.to_string());
+        }
+    }
+
+    fn over(&self, now: Instant) -> bool {
+        now >= self.until
     }
 }
 
@@ -651,17 +703,22 @@ impl Windows {
             self.asked = Some(Instant::now());
             self.list = Manager::RequestAsync().and_then(|op| op.join()).ok();
         }
-        self.list.as_ref().map(all_sessions).unwrap_or_default()
+        let found = self.list.as_ref().and_then(|m| all_sessions(m).ok());
+        if found.is_none() {
+            // Windows의 미디어 기능이 다시 시작되면 받아 둔 목록은 되살아나지 않는다. 다음에 새로 받는다.
+            self.list = None;
+        }
+        found.unwrap_or_default()
     }
 }
 
 /// Windows가 알려 주는 세션 전부와 앱 ID
-fn all_sessions(mgr: &Manager) -> Vec<(String, Session)> {
-    let Ok(list) = mgr.GetSessions() else { return vec![] };
-    (0..list.Size().unwrap_or(0))
+fn all_sessions(mgr: &Manager) -> windows::core::Result<Vec<(String, Session)>> {
+    let list = mgr.GetSessions()?;
+    Ok((0..list.Size().unwrap_or(0))
         .filter_map(|i| list.GetAt(i).ok())
         .map(|s| (s.SourceAppUserModelId().map(|h| h.to_string()).unwrap_or_default(), s))
-        .collect()
+        .collect())
 }
 
 /// 세션 목록과 각 세션의 구분 id. Spotify를 맨 앞으로.
@@ -758,6 +815,7 @@ pub fn cards(app_id: &str) -> Vec<Card> {
     let Ok(mgr) = Manager::RequestAsync().and_then(|op| op.join()) else { return vec![] };
     let mut frozen = Frozen::default();
     all_sessions(&mgr)
+        .unwrap_or_default()
         .into_iter()
         .filter(|(app, _)| app == app_id)
         .filter_map(|(_, session)| {
@@ -807,6 +865,11 @@ fn rate_of(rate: Option<f64>) -> f64 {
     rate.filter(|r| r.is_finite() && *r > 0.0).unwrap_or(1.0)
 }
 
+/// 생방송의 길이로 아주 큰 수(예: 2의 30제곱 초)를 적는 곳이 있다. 그런 것은 길이가 없는 것으로 본다.
+fn real_length(seconds: f64) -> f64 {
+    if seconds > 0.0 && seconds < 1e7 { seconds } else { 0.0 }
+}
+
 /// 마지막으로 알린 위치에서 지금까지 흐른 위치 (초). last, now: 100ns 단위 시각
 fn flowed(position: f64, last: i64, now: i64, rate: f64) -> f64 {
     if last > 0 && now > last { position + (now - last) as f64 / 1e7 * rate } else { position }
@@ -823,7 +886,7 @@ fn timeline(s: &Session, rate: Option<f64>) -> windows::core::Result<(f64, f64, 
     if let Some(rate) = rate {
         pos = flowed(pos, last, now_filetime(), rate);
     }
-    let duration = (end - start).max(0.0);
+    let duration = real_length(end - start);
     if duration > 0.0 {
         pos = pos.clamp(0.0, duration);
     }
@@ -831,11 +894,52 @@ fn timeline(s: &Session, rate: Option<f64>) -> windows::core::Result<(f64, f64, 
     Ok((pos.max(0.0), duration, last as f64 / 1e4 - 11_644_473_600_000.0))
 }
 
+/// 이보다 큰 앨범 그림은 줄여서 화면에 보낸다 (바이트)
+const BIG_ART: u64 = 4_000_000;
+/// 이보다 크면 읽지 않는다
+const MAX_ART: u64 = 64_000_000;
+
+/// 큰 그림을 긴 쪽이 512픽셀인 PNG로 줄인다. 읽을 수 없는 그림이면 오류.
+fn smaller(image: &[u8]) -> windows::core::Result<Vec<u8>> {
+    const SIDE: u32 = 512;
+    let from = InMemoryRandomAccessStream::new()?;
+    let writer = DataWriter::CreateDataWriter(&from)?;
+    writer.WriteBytes(image)?;
+    writer.StoreAsync()?.join()?;
+    writer.DetachStream()?;
+    from.Seek(0)?;
+    let picture = BitmapDecoder::CreateAsync(&from)?.join()?;
+    let (w, h) = (picture.PixelWidth()?.max(1), picture.PixelHeight()?.max(1));
+    let long = w.max(h);
+    let fit = |n: u32| if long > SIDE { (n as u64 * SIDE as u64 / long as u64).max(1) as u32 } else { n };
+    let (w, h) = (fit(w), fit(h));
+    let scale = BitmapTransform::new()?;
+    scale.SetScaledWidth(w)?;
+    scale.SetScaledHeight(h)?;
+    scale.SetInterpolationMode(BitmapInterpolationMode::Fant)?;
+    let pixels = picture.GetPixelDataTransformedAsync(
+        BitmapPixelFormat::Rgba8, BitmapAlphaMode::Straight, &scale, ExifOrientationMode::IgnoreExifOrientation, ColorManagementMode::DoNotColorManage,
+    )?.join()?.DetachPixelData()?;
+    let to = InMemoryRandomAccessStream::new()?;
+    let png = BitmapEncoder::CreateAsync(BitmapEncoder::PngEncoderId()?, &to)?.join()?;
+    png.SetPixelData(BitmapPixelFormat::Rgba8, BitmapAlphaMode::Straight, w, h, 96.0, 96.0, &pixels)?;
+    png.FlushAsync()?.join()?;
+    to.Seek(0)?;
+    let size = to.Size()? as u32;
+    let reader = DataReader::CreateDataReader(&to)?;
+    reader.LoadAsync(size)?.join()?;
+    let mut out = vec![0u8; size as usize];
+    reader.ReadBytes(&mut out)?;
+    Ok(out)
+}
+
 fn thumbnail(props: &Props, frozen: &mut Frozen, app: &str) -> windows::core::Result<Option<String>> {
     let Ok(r) = props.Thumbnail() else { return Ok(None) };
+    // 그림을 늦게 주는 것과 앱이 응답하지 않는 것은 다르다. 그림이 막혀도 카드는 그대로 두도록 따로 센다.
+    let app = &format!("{app}#art");
     let stream = frozen.ask(app, |tx| r.OpenReadAsync()?.when(move |r| _ = tx.send(r.and_then(|s| AgileReference::new(&s)))))?.resolve()?;
     let size = stream.Size()?;
-    if size == 0 || size > 4_000_000 {
+    if size == 0 || size > MAX_ART {
         return Ok(None);
     }
     let ct = stream.ContentType().map(|h| h.to_string()).unwrap_or_default();
@@ -843,6 +947,9 @@ fn thumbnail(props: &Props, frozen: &mut Frozen, app: &str) -> windows::core::Re
     frozen.ask(app, |tx| reader.LoadAsync(size as u32)?.when(move |r| _ = tx.send(r)))?;
     let mut buf = vec![0u8; size as usize];
     reader.ReadBytes(&mut buf)?;
+    if size > BIG_ART {
+        return Ok(Some(format!("data:image/png;base64,{}", base64(&smaller(&buf)?))));
+    }
     let mime = if ct.starts_with("image/") { ct } else { "image/png".to_string() };
     Ok(Some(format!("data:{mime};base64,{}", base64(&buf))))
 }
@@ -900,6 +1007,44 @@ mod tests {
         // 하나가 꺼지면서 다른 하나의 곡도 바뀌면 어느 쪽인지 모르니 새 번호
         assert_eq!(s.assign("P", &keys(&["눈"])), [3]);
         assert_eq!(s.assign("Q", &[None]), [0]);
+    }
+
+    #[test]
+    fn sleep_timer_asks_again_until_it_is_accepted() {
+        let now = Instant::now();
+        let mut h = Hush::new(now);
+        assert!(h.wants("A#0") && h.wants("B#0") && h.wants("C#0"));
+        h.told("A#0", &Ok(true));
+        h.told("B#0", &Ok(false));
+        h.told("C#0", &Err(RPC_E_TIMEOUT.into()));
+        assert!(!h.wants("A#0"), "받아들였으면 다시 시키지 않는다");
+        assert!(h.wants("B#0"), "받아들이지 않았으면 다시 시킨다");
+        assert!(!h.wants("C#0"), "응답 없는 앱에는 이미 전해 두었다");
+        assert!(!h.over(now + Duration::from_secs(4)) && h.over(now + Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn endless_broadcast_has_no_length() {
+        assert_eq!(real_length(600.0), 600.0);
+        for fake in [1073741824.0, f64::INFINITY, f64::NAN, -5.0, 0.0] {
+            assert_eq!(real_length(fake), 0.0, "{fake}");
+        }
+    }
+
+    #[test]
+    fn big_art_becomes_a_small_png() {
+        // 1800×1200짜리 24비트 BMP (약 6.5MB)
+        let (w, h) = (1800u32, 1200u32);
+        let mut bmp = vec![b'B', b'M'];
+        for n in [54 + w * h * 3, 0, 54, 40, w, h, 1 | 24 << 16, 0, w * h * 3, 0, 0, 0, 0] {
+            bmp.extend(n.to_le_bytes());
+        }
+        bmp.resize(54 + (w * h * 3) as usize, 0x80);
+        let png = smaller(&bmp).unwrap();
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        let side = |at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap());
+        assert_eq!((side(16), side(20)), (512, 341));
+        assert!(smaller(b"not a picture").is_err());
     }
 
     /// '응답 없음'이 된 앱은 한 번만 기다려 보고, 대답이 올 때까지 다시 묻지 않는다. 다른 앱은 그대로다.
@@ -1096,6 +1241,24 @@ mod tests {
         assert!((0..18).all(|i| s.news(&card(80.0, 3.0, false), at(32_500 + i * 500))));
         assert!(s.news(&[], at(50_000)), "모두 꺼졌다");
         assert!(!s.news(&[], at(60_000)), "없다는 소식은 한 번만");
+    }
+
+    /// 확장이 모르는 재생(시크릿 창 등)은 처음에만 잠깐 기다린다. 오래 켜 두어도 카드가 다시 숨지 않는다.
+    #[test]
+    fn a_long_incognito_video_does_not_blink() {
+        let t0 = Instant::now();
+        let mut tabs = Tabs::default();
+        let hidden = |tabs: &mut Tabs, s: u64, on: &[&str]| {
+            let now = t0 + Duration::from_secs(s);
+            tabs.forget(|id| on.contains(&id));
+            on.contains(&"C#0") && tabs.just_seen("C#0", now)
+        };
+        assert!(hidden(&mut tabs, 0, &["C#0"]) && hidden(&mut tabs, 2, &["C#0"]));
+        let again: Vec<_> = (3..20_000).filter(|s| hidden(&mut tabs, *s, &["C#0"])).collect();
+        assert!(again.is_empty(), "{again:?}초에 카드가 사라졌다");
+        // 꺼진 것은 잊는다
+        hidden(&mut tabs, 20_001, &[]);
+        assert!(tabs.strangers.is_empty());
     }
 
     #[test]

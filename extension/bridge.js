@@ -5,8 +5,8 @@
   if (globalThis.taskbarStatusBridge) return;
   globalThis.taskbarStatusBridge = true;
   const api = globalThis.browser ?? chrome;
-  const OUT = 'taskbar-status:state', IN = 'taskbar-status:do';
-  let port = null, last = null, gain = 1;
+  const OUT = 'glance-tray:state', IN = 'taskbar-status:do';
+  let port = null, last = null, gain = null;       // gain: background.js가 정해 준 음량. 아직 모르면 null
 
   const tell = msg => window.dispatchEvent(new CustomEvent(IN, { detail: JSON.stringify(msg) }));
   function open(){
@@ -30,11 +30,16 @@
     open();
     if (port) port.postMessage(state);
   }
-  window.addEventListener(OUT, ev => {
+  function hear(ev){
+    // 확장이 업데이트되면 이 스크립트는 끊긴 채 페이지에 남고, 새것이 하나 더 들어온다. 둘이 다른 음량을 시키지 않게 물러난다.
+    if (!api.runtime?.id){ window.removeEventListener(OUT, hear); return; }
     let state; try { state = JSON.parse(ev.detail); } catch { return; }
     if (!state || typeof state !== 'object') return;
-    if (state.gain !== gain) tell({ do: 'gain', value: gain });
+    if (gain !== null && state.gain !== gain) tell({ do: 'gain', value: gain });
     send(state);
-  });
+  }
+  window.addEventListener(OUT, hear);
+  // 뒤로 가기용으로 얼려 둔 페이지의 연결은 말없이 끊긴다. 미리 놓아야 돌아왔을 때 새로 잇는다.
+  window.addEventListener('pagehide', () => { port?.disconnect(); port = null; });
   window.addEventListener('pageshow', ev => { if (ev.persisted && last) send(last); });
 })();

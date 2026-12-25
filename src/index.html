@@ -273,7 +273,9 @@ body.view-panel #panel.below{top:10px;bottom:auto;transform-origin:170px 0}
 (() => {
 'use strict';
 const $ = s => document.querySelector(s);
-const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+/* Windows의 애니메이션 효과를 껐는지. 켜 둔 채로도 바뀐다. */
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+let reduce = calm.matches;
 
 /* ---------- 앱(Tauri) 연결 ----------
    앱에서는 창이 둘이다.
@@ -292,7 +294,8 @@ const HAS_PANEL = LABEL !== 'pill';
 document.body.classList.add('view-' + LABEL);
 if (PREVIEW) document.body.classList.add('preview');
 const invoke = (cmd, args) => PREVIEW ? Promise.resolve(null) : T.core.invoke(cmd, args).catch(() => null);
-const listen = (ev, fn) => { if (!PREVIEW) T.event.listen(ev, e => fn(e.payload)); };
+const listening = [];             // 앱에 알리는 데 조금 걸린다. 모두 끝나야 앱이 보낸 것을 놓치지 않는다.
+const listen = (ev, fn) => { if (!PREVIEW) listening.push(T.event.listen(ev, e => fn(e.payload))); };
 const emit = (ev, payload) => { if (!PREVIEW) T.event.emit(ev, payload); };
 
 /* ---------- 언어 ----------
@@ -326,9 +329,10 @@ function springEasing(k, c){
   const ok = window.CSS && CSS.supports && CSS.supports('animation-timing-function','linear(0, 1)');
   return { easing: ok ? `linear(${out.join(', ')})` : 'cubic-bezier(.2,.9,.25,1.08)', duration: Math.round(t*1000) };
 }
-const SP_OPEN = reduce ? {easing:'linear',duration:1} : springEasing(320, 26);
-const SP_LIST = reduce ? {easing:'linear',duration:1} : springEasing(430, 34);
-const SP_SIZE = reduce ? {easing:'linear',duration:1} : springEasing(380, 36);
+let SP_OPEN, SP_LIST, SP_SIZE;
+function springs(){ [SP_OPEN, SP_LIST, SP_SIZE] = [[320, 26], [430, 34], [380, 36]].map(([k, c]) => reduce ? {easing:'linear',duration:1} : springEasing(k, c)); }
+springs();
+calm.addEventListener('change', () => { reduce = calm.matches; springs(); if (reduce) Flow.still(); });
 /* 구르는 동안만 프레임을 돌린다. 계속 돌리면 가만히 있어도 화면 주사율만큼 CPU·GPU를 쓴다. */
 function roller(st, draw){
   let last = 0, on = false;
@@ -625,7 +629,7 @@ function jobName(t){
 function copyTarget(i){ return i?.token ? i.win + '/' + i.token : ''; }
 /* 끄기를 눌렀는데 닫지 못한 이유 (closing → 문구). 앞의 넷은 프로그램, 뒤의 셋은 탭. */
 const QUIT_HINTS = { unknown:'close.unknown', confirm:'close.confirm', playing:'close.playing', nowindow:'close.no-window' };
-const TAB_HINTS = { hidden:'close.sidebar-hidden', essential:'close.essential', away:'close.away', hiding:'hide.how' };
+const TAB_HINTS = { hidden:'close.sidebar-hidden', essential:'close.essential', away:'close.away', unsure:'close.unsure', hiding:'hide.how' };
 /* 탐색기 복사는 취소 버튼이 있고, 브라우저는 다운로드 하나 때문에 통째로 끄지 않는다 */
 const canQuitJob = t => !t.key.startsWith('download:') && !t.info && !/explorer|chrome|msedge|firefox|zen|brave|vivaldi|opera|whale|waterfox|librewolf/i.test(t.app);
 const quitJobText = t => t.closing === 'wait' ? tr('close.wait') : QUIT_HINTS[t.closing] ? tr(QUIT_HINTS[t.closing]) : t.closing === 'fail' ? tr('close.failed') : tr('close.name', { app:jobName(t) });
@@ -751,6 +755,8 @@ const Flow = (() => {
       live.set(host, run); fit(host, run);
       for (const el of linesOf(host)) sizes.observe(el);
     },
+    /* 애니메이션 효과를 껐다: 모두 멈추고 넘치는 글자는 "…"로 */
+    still(){ for (const host of [...live.keys()]){ stop(host); for (const el of linesOf(host)) el.classList.remove('flow'); } },
     /* 멈춘 곡인지. 다시 재생하면 처음부터 */
     quiet(host, on){
       if (quiet.has(host) === on) return;
@@ -936,7 +942,7 @@ const Panel = (() => {
     setTimeout(rects, SP_SIZE.duration);
   }
   function sync(snap){
-    const prevTarget = P.target, ids = new Set(snap.tasks.map(t => t.id));
+    const shown = P.tasks[P.target]?.id, ids = new Set(snap.tasks.map(t => t.id));
     for (const [id, e] of els) if (!ids.has(id)){ fadeOut(e.el); els.delete(id); }
     let grew = false;
     for (const t of snap.tasks){
@@ -951,7 +957,7 @@ const Panel = (() => {
     if (snap.jump !== undefined){ P.pos += snap.jump; }
     P.target = snap.target;
     dots.innerHTML = P.tasks.length > 1 ? P.tasks.map((t,i) => `<span class="dot${i===P.target?' on':''}${t.unseen?' new':''}"></span>`).join('') : '';
-    if (P.open && (grew || prevTarget !== P.target)) size();
+    if (P.open && (grew || shown !== P.tasks[P.target]?.id)) size();
     if (P.open) roll();
   }
   function layout(){
@@ -959,6 +965,7 @@ const Panel = (() => {
     flow();
   }
   const flow = () => { for (const { el } of els.values()) Flow.run(el, P.open && !el.classList.contains('off')); };
+  calm.addEventListener('change', flow);
   const roll = roller(P, layout);
   /* 움직임의 방향: 위로 열면 1, 아래로 열면 -1 */
   const side = () => panel.classList.contains('below') ? -1 : 1;
@@ -1008,7 +1015,7 @@ const Panel = (() => {
     toMaster({ id: host.dataset.id, a: b.dataset.a, copy: host.dataset.copy });
   });
   stack.addEventListener('pointerdown', ev => {
-    const b = ev.target.closest('[data-a=seek]'); if (!b) return;
+    const b = ev.target.closest('[data-a=seek]'); if (!b || ev.button !== 0) return;
     const id = b.closest('[data-id]').dataset.id;
     let frac = 0;
     const tell = step => toMaster({ id, a:'seek', step, frac });
@@ -1126,6 +1133,7 @@ const List = (() => {
     flow();
   }
   /* 스크롤해서 보이는 카드의 긴 제목만 흐른다 */
+  calm.addEventListener('change', flow);
   function flow(){
     const from = box.scrollTop, to = from + box.clientHeight;
     for (const { el } of cards.values()) Flow.run(el, L.open && el.offsetTop + el.offsetHeight > from && el.offsetTop < to);
@@ -1253,6 +1261,7 @@ const Master = (() => {
 
   /* 긴 제목은 보이는 카드에서만 흐른다. S.seen: 상태창이 화면에 보이는지 (앱이 알려 준다) */
   const flow = () => { for (const { el } of els.values()) Flow.run(el, S.seen && !el.classList.contains('off')); };
+  calm.addEventListener('change', flow);
   listen('pill-seen', seen => { S.seen = seen; flow(); });
   const roll = roller(S, () => {
     tasks.forEach((t, i) => {
@@ -1508,6 +1517,8 @@ const Master = (() => {
     return false;
   }
   function seek(t, step, frac){
+    // 끄는 사이 이동할 수 없게 되면(광고 등) 끄던 것을 잊는다. 남겨 두면 막대가 다음 곡까지 멈춘다.
+    if (!t.m.canSeek || !(t.m.duration > 0)){ t.seek = null; return; }
     if (step === 'start') t.seek = { key:t.m.key, sent:0 };
     else if (!t.seek || t.seek.sent) return;       // 끄는 사이에 곡이 바뀌었다
     t.t = frac * t.m.duration;
@@ -1628,7 +1639,7 @@ const Master = (() => {
       if (t.type === 'music'){
         if (t.volumeFailed && performance.now() >= t.peekUntil) t.volumeFailed = false;
         t.nap = nap();
-        if (t.m.playing && t.m.duration > 0 && !(t.seek && !t.seek.sent)) t.t = Math.min(t.m.duration, t.t + passed*(t.m.rate || 1));
+        if (t.m.playing && !(t.seek && !t.seek.sent)) t.t = Math.min(t.m.duration > 0 ? t.m.duration : Infinity, t.t + passed*(t.m.rate || 1));
       }
       // 숨은 카드도 시간은 흘러가지만 다시 나타날 때만 그린다.
       const e = els.get(t.id);
@@ -1656,7 +1667,7 @@ const Master = (() => {
     });
   }
   /* 카드의 탭이나 창 하나 닫기. closing: 'wait' 닫는 중 | 'fail' 실패 | QUIT_HINTS에 있는 이유
-     Zen 탭: 'open' 사이드바가 펼쳐지기를 기다리는 중 | 'hidden' 끝내 안 펼침 | 'essential' 필수 탭 | 'away' 접힌 폴더·다른 공간 */
+     Zen 탭: 'open' 사이드바가 펼쳐지기를 기다리는 중 | 'hidden' 끝내 안 펼침 | 'essential' 필수 탭 | 'away' 접힌 폴더·다른 공간 | 'unsure' 어느 탭인지 모름 */
   function quit(t){
     if (t.closing === 'wait' || t.closing === 'open') return;
     const { id, app, title, artist, playing } = t.m || { id:t.key, app:t.app, title:'', artist:'', playing:false };
@@ -1665,7 +1676,7 @@ const Master = (() => {
       if (ms) t.closeTimer = setTimeout(() => show(null), ms);
     };
     // 껐는데도 카드가 남아 있으면(페이지가 정말 나갈지 묻는 경우 등) 버튼을 되돌린다
-    const done = result => show(...({ done:['wait', 3000], unknown:['unknown', 5000], confirm:['confirm', 6000], playing:['playing', 5000], nowindow:['nowindow', 5000], hidden:['hidden', 4000], essential:['essential', 4000], away:['away', 4000] }[result] || ['fail', 2500]));
+    const done = result => show(...({ done:['wait', 3000], unknown:['unknown', 5000], confirm:['confirm', 6000], playing:['playing', 5000], nowindow:['nowindow', 5000], hidden:['hidden', 4000], essential:['essential', 4000], away:['away', 4000], unsure:['unsure', 5000] }[result] || ['fail', 2500]));
     const close = waitOpen => T.core.invoke('close_cmd', { id, appId:app, title, artist:artist || '', playing, waitOpen });
     show('wait');
     // 접힌 사이드바의 탭은 바로 닫을 수 없다. 안내를 띄우고 펼쳐질 때까지 앱이 잠깐 기다렸다 닫는다.
@@ -1695,7 +1706,7 @@ const Master = (() => {
         t.pendingPlay = { value: t.m.playing, until: performance.now() + 2000 };
         invoke('media_cmd', { id:t.m.id, action:'toggle' }); if (PREVIEW) Preview.toggle();
       } else if (a === 'next' || a === 'prev'){ invoke('media_cmd', { id:t.m.id, action:a }); if (PREVIEW) Preview.skip(a === 'next' ? 1 : -1); }
-      else if (a === 'seek' && t.m.canSeek && t.m.duration > 0) seek(t, msg.step, msg.frac);
+      else if (a === 'seek') seek(t, msg.step, msg.frac);
     } else {
       const info = t.info || {};
       if (a === 'dismiss'){ removeTask(t.id); return; }
@@ -1889,6 +1900,7 @@ const Master = (() => {
     known = true;
     if (tasks.length || !idleTimer) showPill(!tasks.length);
   });
+  Promise.allSettled(listening).then(() => invoke('screen_ready'));
   refreshEmpty(1000);                          // 켠 직후에는 미디어를 읽을 시간을 준다
   return { act, onMedia, onJobs };
 })();

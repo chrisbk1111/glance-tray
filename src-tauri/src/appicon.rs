@@ -142,10 +142,23 @@ fn shortcut_target(id: &str) -> Option<String> {
     }
 }
 
+const E_PENDING: windows::core::HRESULT = windows::core::HRESULT(0x8000_000Au32 as i32);
+
+/// Windows는 아이콘을 아직 읽는 중이면 E_PENDING으로 답한다(켠 지 얼마 안 되어 여러 개를 한꺼번에 물을 때). 그러면 조금 뒤에 다시 묻는다.
+fn when_ready<T>(ask: impl Fn() -> windows::core::Result<T>) -> windows::core::Result<T> {
+    for _ in 0..20 {
+        match ask() {
+            Err(e) if e.code() == E_PENDING => std::thread::sleep(std::time::Duration::from_millis(50)),
+            answer => return answer,
+        }
+    }
+    ask()
+}
+
 fn shell_icon(path: &str) -> Option<Icon> {
     unsafe {
         let factory: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(path), None).ok()?;
-        let hbm = factory.GetImage(SIZE { cx: 64, cy: 64 }, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK).ok()?;
+        let hbm = when_ready(|| factory.GetImage(SIZE { cx: 64, cy: 64 }, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)).ok()?;
         let obj = HGDIOBJ(hbm.0);
         let mut bm = BITMAP::default();
         let got = GetObjectW(obj, std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut BITMAP as *mut _));
@@ -189,6 +202,22 @@ fn shell_icon(path: &str) -> Option<Icon> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waits_for_an_icon_that_is_not_ready() {
+        use windows::Win32::Foundation::E_FAIL;
+        let run = |answers: &[Result<u8, windows::core::HRESULT>]| {
+            let asked = std::cell::Cell::new(0);
+            let got = when_ready(|| {
+                asked.set(asked.get() + 1);
+                answers[(asked.get() - 1).min(answers.len() - 1)].map_err(Into::into)
+            });
+            (got.map_err(|e| e.code()), asked.get())
+        };
+        assert_eq!(run(&[Err(E_PENDING), Err(E_PENDING), Ok(7)]), (Ok(7), 3));
+        assert_eq!(run(&[Err(E_FAIL), Ok(7)]), (Err(E_FAIL), 1), "없는 아이콘은 기다리지 않는다");
+        assert_eq!(run(&[Err(E_PENDING)]).0, Err(E_PENDING), "끝없이 기다리지 않는다");
+    }
 
     #[test]
     fn store_app_is_never_called_app() {

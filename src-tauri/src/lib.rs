@@ -120,8 +120,29 @@ pub struct Shared {
     loaded: std::sync::OnceLock<()>,
     pub link: link::Link,
     pub sleep: sleep::Sleep,
+    pub screen: Screen,
     #[cfg(windows)]
     pub media_tx: Mutex<Option<std::sync::mpsc::Sender<media::Cmd>>>,
+}
+
+/// 상태창 화면이 소식을 들을 준비가 됐는지. 앱 아이콘과 앨범 그림은 한 번만 보내므로, 그 전에 보내면 다시 오지 않는다.
+#[derive(Default)]
+pub struct Screen(Mutex<bool>, std::sync::Condvar);
+
+impl Screen {
+    fn open(&self) {
+        *self.0.lock().unwrap() = true;
+        self.1.notify_all();
+    }
+
+    pub fn ready(&self) -> bool {
+        *self.0.lock().unwrap()
+    }
+
+    /// 준비될 때까지 기다린다. 화면이 끝내 알리지 않아도 most가 지나면 돌아온다.
+    pub fn wait(&self, most: Duration) {
+        drop(self.1.wait_timeout_while(self.0.lock().unwrap(), most, |ready| !*ready));
+    }
 }
 
 fn settings_path(app: &AppHandle) -> Option<std::path::PathBuf> {
@@ -234,6 +255,11 @@ fn get_settings(app: AppHandle) -> serde_json::Value {
     for_screen(&loaded_settings(&app))
 }
 
+#[tauri::command]
+fn screen_ready(state: State<Shared>) {
+    state.screen.open();
+}
+
 /// [작업 표시줄 안에서 상태창의 자리(붙어 있지 않으면 null), 화면에 보이는지]
 #[tauri::command]
 fn pill_at() -> serde_json::Value {
@@ -336,6 +362,7 @@ async fn site_icons(state: State<'_, Shared>, id: String, app_id: String, site: 
     {
         let link = state.link.clone();
         tauri::async_runtime::spawn_blocking(move || {
+            audio::com_ready();
             // 확장이 알려 준 탭이면 그 페이지의 아이콘부터 본다
             let url = media::tab_of(&id)
                 .and_then(|(key, tab)| link.browsers().into_iter().find(|b| b.key == key)?.tabs.into_iter().find(|t| t.id == tab))
@@ -352,7 +379,7 @@ async fn site_icons(state: State<'_, Shared>, id: String, app_id: String, site: 
 
 /// 카드의 탭이나 창 하나를 정상적으로 닫는다. 돌려주는 값: "done" 닫음 | "missing" 못 찾음
 /// 프로그램: "unknown" 어느 창인지 모름 | "confirm" 창이 아직 열려 있음 | "playing" 창은 닫혔는데 재생이 계속됨 | "nowindow" 창이 없음
-/// 탭: "hidden" 탭 목록이 접혀 있음(wait_open으로 다시 부르면 펼칠 때까지 기다렸다 닫는다) | "essential"·"away" 닫을 수 없는 탭
+/// 탭: "hidden" 탭 목록이 접혀 있음(wait_open으로 다시 부르면 펼칠 때까지 기다렸다 닫는다) | "essential"·"away" 닫을 수 없는 탭 | "unsure" 어느 탭인지 확실하지 않음
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn close_cmd(
@@ -362,6 +389,7 @@ async fn close_cmd(
     {
         let link = state.link.clone();
         tauri::async_runtime::spawn_blocking(move || {
+            audio::com_ready();
             let result = if media::tab_of(&id).is_some() {
                 if media::send_tab(&link, &id, "close", serde_json::Value::Null) { quit::DONE } else { quit::MISSING }
             } else {
@@ -507,6 +535,28 @@ fn build_tray(app: &AppHandle, s: &Settings) -> tauri::Result<MenuItems> {
     Ok(items)
 }
 
+/// 로그인 직후처럼 탐색기가 바쁘면 Windows가 알림 영역 아이콘을 받지 않고, 다시 넣어 주지도 않는다.
+/// 그러면 메뉴를 열 수 없으므로, 처음 몇 분 동안 아이콘이 있는지 보고 없으면 다시 넣는다.
+#[cfg(windows)]
+fn keep_tray(app: AppHandle) {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{RegisterWindowMessageW, SendMessageW};
+    spawn("tray", move || {
+        for wait in [3, 5, 10, 20, 40, 80, 160] {
+            std::thread::sleep(Duration::from_secs(wait));
+            let Some(tray) = app.tray_by_id("main") else { return };
+            // 없는 아이콘은 바꿀 수 없다고 한다
+            if tray.set_tooltip(Some(APP_NAME)).is_err() {
+                log::log("tray: 아이콘을 다시 넣음");
+                // 작업 표시줄이 새로 생겼다고 아이콘의 창에만 알리면 tray-icon이 아이콘을 다시 넣는다
+                let _ = tray.with_inner_tray_icon(|t| unsafe {
+                    SendMessageW(HWND(t.window_handle().cast()), RegisterWindowMessageW(windows::core::w!("TaskbarCreated")), Some(WPARAM(0)), Some(LPARAM(0)));
+                });
+            }
+        }
+    });
+}
+
 /// 상태창과 패널의 창 제목은 화면에 보이지 않고, 화면 읽기 프로그램이 읽는다
 fn name_windows(app: &AppHandle) {
     for (label, title) in [("pill", APP_NAME.into()), ("panel", format!("{APP_NAME} - {}", tr("panel"))), (about::LABEL, about::title()), (connect::LABEL, connect::title())] {
@@ -643,13 +693,15 @@ pub fn run() {
     }
     tauri::Builder::default()
         .manage(Shared { link, ..Default::default() })
-        .invoke_handler(tauri::generate_handler![set_hit_rects, get_settings, media_cmd, volume_cmd, site_icons, close_cmd, panel_show, pill_at, pill_drag, hide_app, sleep_cmd, set_pill_visible, copy_cmd, about::about, about::open_page, connect::connect_list, connect::connect_icon, connect::connect_open])
+        .invoke_handler(tauri::generate_handler![set_hit_rects, get_settings, screen_ready, media_cmd, volume_cmd, site_icons, close_cmd, panel_show, pill_at, pill_drag, hide_app, sleep_cmd, set_pill_visible, copy_cmd, about::about, about::open_page, connect::connect_list, connect::connect_icon, connect::connect_open])
         .on_menu_event(|app, event| on_menu(app, event.id().as_ref()))
         .setup(|app| {
             let handle = app.handle().clone();
             let settings = loaded_settings(&handle);
             let items = build_tray(&handle, &settings)?;
             app.manage(Mutex::new(items));
+            #[cfg(windows)]
+            keep_tray(handle.clone());
 
             #[cfg(windows)]
             {
@@ -675,6 +727,23 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn news_waits_for_the_screen() {
+        let screen = std::sync::Arc::new(Screen::default());
+        let start = Instant::now();
+        screen.wait(Duration::from_millis(50));
+        assert!(!screen.ready() && start.elapsed() >= Duration::from_millis(50), "알리지 않아도 영영 기다리지는 않는다");
+        let page = screen.clone();
+        let opened = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            page.open();
+        });
+        screen.wait(Duration::from_secs(20));
+        assert!(screen.ready() && start.elapsed() < Duration::from_secs(10));
+        opened.join().unwrap();
+        screen.wait(Duration::from_secs(20));
+    }
 
     #[test]
     fn settings_from_older_versions_still_load() {

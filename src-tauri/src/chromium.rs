@@ -93,7 +93,8 @@ pub struct Target {
     pub front: Option<IUIAutomationElement>,
 }
 
-/// 재생 제목의 탭이 딱 하나로 정해질 때만 돌려준다. 다른 탭을 닫으면 안 되므로 page()보다 엄격하다.
+/// 재생 제목(없으면 채널)이 맞는 탭이 딱 하나로 정해질 때만 돌려준다. 다른 탭을 닫으면 안 되므로 page()보다 엄격하다.
+/// 제목이 맞는 탭이 없으면 소리 나는 탭이 하나뿐이어도 고르지 않는다. 다른 탭의 소리일 수 있다.
 pub fn target(
     uia: &IUIAutomation, windows: Vec<(HWND, String)>, history: &[PathBuf], title: &str, artist: &str, playing: bool,
 ) -> Option<Target> {
@@ -104,14 +105,18 @@ pub fn target(
         let history: Vec<Db> = history.iter().filter_map(|f| Db::open(f)).collect();
         picked = by_artist(&tabs, &history, title, artist);
     }
-    if picked.len() != 1 {
-        // 제목이 같은 탭이 여럿이거나 없으면 소리 나는 탭으로 가린다
-        let among = if picked.is_empty() { tabs.iter().collect() } else { picked };
-        picked = among.into_iter().filter(|t| playing && t.sounding(uia, &walker)).collect();
-    }
-    let [tab] = picked[..] else { return None };
+    let tab = only(picked, |t| playing && t.sounding(uia, &walker))?;
     let front = tabs.iter().find(|t| t.hwnd == tab.hwnd && t.front.is_some() && !std::ptr::eq(*t, tab));
     Some(Target { tab: tab.element.clone()?, front: front.and_then(|t| t.element.clone()) })
+}
+
+/// 맞는 것이 하나면 그것, 여럿이면 그중 소리 나는 하나
+fn only<T: Copy>(fitting: Vec<T>, sounding: impl Fn(T) -> bool) -> Option<T> {
+    if let [one] = fitting[..] {
+        return Some(one);
+    }
+    let loud: Vec<T> = fitting.into_iter().filter(|t| sounding(*t)).collect();
+    if let [one] = loud[..] { Some(one) } else { None }
 }
 
 /// 탭 안의 닫기 버튼. 마우스를 올리지 않아 안 보일 때도 요소는 있다.
@@ -429,6 +434,17 @@ mod tests {
         assert_eq!(tab_score("노래 모음 - 오디오 재생", "노래"), 2);
         assert_eq!(tab_score("다른 곡 - 오디오 재생", "노래"), 0);
         assert_eq!(tab_score("노래", ""), 0);
+    }
+
+    /// 다른 탭을 닫지 않는 것이 먼저다
+    #[test]
+    fn closes_only_a_tab_that_fits() {
+        let pick = |fitting: &[u32], loud: &[u32]| only(fitting.to_vec(), |t| loud.contains(&t));
+        assert_eq!(pick(&[1], &[]), Some(1));
+        assert_eq!(pick(&[1, 2], &[2, 3]), Some(2));
+        assert_eq!(pick(&[1, 2], &[]), None);
+        assert_eq!(pick(&[1, 2], &[1, 2]), None);
+        assert_eq!(pick(&[], &[3]), None, "제목이 맞는 탭이 없는데 소리 나는 다른 탭");
     }
 
     #[test]

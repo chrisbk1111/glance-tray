@@ -42,6 +42,8 @@ pub const HIDDEN: &str = "hidden";
 /// 찾았지만 닫을 수 없는 탭: Zen 필수 탭 | 접은 폴더·다른 공간에 있는 탭
 pub const ESSENTIAL: &str = "essential";
 pub const AWAY: &str = "away";
+/// 어느 탭인지 확실하지 않음. 아무것도 닫지 않았다.
+pub const UNSURE: &str = "unsure";
 
 const FRAME: &str = "ApplicationFrameWindow";
 const CORE: &str = "Windows.UI.Core.CoreWindow";

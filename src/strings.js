@@ -92,6 +92,7 @@ window.STRINGS = {
   "close.open-sidebar": ["{app} 사이드바를 펼치면 닫혀요", "Open {app}'s sidebar to close it"],
   "close.sidebar-hidden": ["사이드바가 접혀 있어 닫지 못했어요", "Not closed: the sidebar is hidden"],
   "close.essential": ["필수 탭은 여기서 닫을 수 없어요", "Essential tabs can't be closed here"],
+  "close.unsure": ["어느 탭인지 확실하지 않아 닫지 않았어요", "Not closed: can't tell which tab it is"],
   "close.away": ["접힌 폴더나 다른 공간의 탭은 닫을 수 없어요", "Can't close: in a folder or another space"],
 
   "about": ["{app} 정보", "About {app}"],
