@@ -903,7 +903,9 @@ function placeLayer(el, o, dist, withBlur){
   el.style.transform = `translate3d(0,${o*dist}px,0)` + (sc !== 1 ? ` scale(${sc})` : '');
   el.style.opacity = opacity;
   el.style.filter = blur > .05 ? `blur(${blur}px)` : '';
-  el.style.visibility = vis ? '' : 'hidden';
+  // 가릴 때 visibility를 쓰지 않는다. 다시 보일 때 Chromium이 안쪽 글자에만 '숨김'을 남겨 긴 제목이 빈 채로 있곤 했다.
+  // 투명도가 0이면 그려지지 않는다. inert는 키보드와 화면 읽기 프로그램에서도 빼 준다.
+  if (el.inert === vis) el.inert = !vis;
   el.classList.toggle('off', !vis);
   el.style.pointerEvents = ao < .5 ? '' : 'none';
 }

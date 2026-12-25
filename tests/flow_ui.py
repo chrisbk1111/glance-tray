@@ -90,6 +90,21 @@ def test_updates_do_not_restart_it(browser):
     assert not w.errors, w.errors
 
 
+def test_title_is_drawn_after_switching_cards(browser):
+    """가려졌던 카드로 돌아왔을 때 긴 제목만 보이지 않던 것: 카드는 보이는데 제목 글자에만 앞의 '숨김'이 남았다"""
+    w = start(browser, LONG)
+    w.media(LONG, dict(YOUTUBE, title=TITLE + " 2", artist=""))
+    w.pill.wait_for_timeout(300)
+    lost = []
+    for i in range(60):
+        w.input("wheel", x=10, dy=-100 if i % 2 else 100)
+        w.pill.wait_for_timeout((420, 700, 2300)[i % 7 // 3])
+        lost += w.pill.evaluate("""() => [...document.querySelectorAll('.layer:not(.off), .layer:not(.off) .txt *, .layer:not(.off) .ico *')]
+          .filter(e => getComputedStyle(e).visibility !== 'visible').map(e => e.textContent)""")
+    assert not lost, f"60번 중 {len(lost)}번 글자가 숨은 채였다: {lost[:3]}"
+    assert not w.errors, w.errors
+
+
 FINISH = "() => document.getAnimations().forEach(a => { if (a.effect.target.parentElement?.classList.contains('line')) a.finish(); })"
 
 
@@ -223,5 +238,5 @@ def test_panel_and_list(browser):
 
 
 if __name__ == "__main__":
-    main([test_short_titles_stay_still, test_long_titles_flow_and_come_back, test_updates_do_not_restart_it, test_paused_titles_rest_after_two_rounds, test_playing_titles_slow_down, test_only_the_visible_card_moves,
+    main([test_short_titles_stay_still, test_long_titles_flow_and_come_back, test_title_is_drawn_after_switching_cards, test_updates_do_not_restart_it, test_paused_titles_rest_after_two_rounds, test_playing_titles_slow_down, test_only_the_visible_card_moves,
           test_width_decides, test_right_to_left_flows_the_other_way, test_no_motion_when_turned_off, test_motion_turned_off_while_running, test_panel_and_list])

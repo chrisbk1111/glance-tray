@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.2.0-beta.17
+- Long titles no longer stay blank now and then after you switch cards. The site or artist line was there, but the title line was empty until it was drawn again.
+
 ## 0.2.0-beta.16
 - The tray icon is added again if File Explorer was too busy to take it, for example right after you sign in. Without the icon there was no way to open the menu.
 - App icons and album covers sent while the widget is still loading are no longer lost.
