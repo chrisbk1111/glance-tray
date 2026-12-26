@@ -88,5 +88,8 @@ The installer ends up in `src-tauri/target/release/bundle/nsis`. `npm test` runs
 
 How everything works, how the code is organized and how to run the tests is described in [the detailed notes](docs/자세한%20안내.md) (in Korean).
 
+## Support the project
+Glance Tray is free. If you find it useful, you can support its development on [GitHub Sponsors](https://github.com/sponsors/chrisbk1111) or [Buy Me a Coffee](https://buymeacoffee.com/chrisbk).
+
 ## License
 [MIT](LICENSE). The third-party code it includes keeps its own licenses, listed in [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt). Spotify, YouTube and other names and trademarks belong to their owners, and this program isn't affiliated with them. The album cover and the logo in the picture above also belong to their owners and aren't covered by the MIT license.

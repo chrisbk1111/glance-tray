@@ -88,5 +88,8 @@ npm run build
 
 자세한 동작, 코드 구조, 시험 방법은 [자세한 안내](docs/자세한%20안내.md)에 있습니다.
 
+## 후원
+Glance Tray는 무료입니다. 유용하게 쓰고 있다면 [GitHub Sponsors](https://github.com/sponsors/chrisbk1111)나 [Buy Me a Coffee](https://buymeacoffee.com/chrisbk)에서 개발을 후원할 수 있습니다.
+
 ## 라이선스
 [MIT](LICENSE). 함께 들어 있는 외부 코드는 각자의 라이선스를 따르며 [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt)에 적어 두었습니다. Spotify, YouTube 등의 이름과 상표는 각 소유자의 것이며, 이 프로그램은 그 회사들과 관계가 없습니다. 위 그림에 나오는 앨범 표지와 로고도 각 소유자의 것이며 MIT 라이선스가 적용되지 않습니다.
