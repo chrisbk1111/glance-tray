@@ -15,7 +15,7 @@ use crate::siteicon::{Finder, Found, Site, host_of, is_youtube, shown_title, tit
 use serde::Serialize;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager as _};
@@ -32,6 +32,7 @@ use windows::Storage::Streams::{DataReader, DataWriter, InMemoryRandomAccessStre
 use windows::Win32::Foundation::RPC_E_TIMEOUT;
 use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
+use windows::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime;
 use windows::core::AgileReference;
 
 pub enum Cmd {
@@ -340,6 +341,7 @@ fn run(app: AppHandle, link: Link, rx: Receiver<Cmd>) {
             Err(RecvTimeoutError::Disconnected) => return,
             Err(RecvTimeoutError::Timeout) => {}
         }
+        note_nap();
         let shared = app.state::<crate::Shared>();
         if shared.sleep.due(Instant::now()) {
             hush = Some(Hush::new(Instant::now()));
@@ -870,6 +872,47 @@ fn real_length(seconds: f64) -> f64 {
     if seconds > 0.0 && seconds < 1e7 { seconds } else { 0.0 }
 }
 
+/// PC가 잠들어 있던 때들. 앱은 깨어난 뒤에도 잠들기 전에 알린 위치와 시각을 그대로 두므로, 잠든 시간은 흐른 것으로 치지 않는다.
+#[derive(Default)]
+struct Naps {
+    /// 마지막으로 본 (시각, 깨어 있던 시간). 100ns 단위
+    last: Option<(i64, i64)>,
+    /// (잠들기 직전에 본 시각, 잠든 길이)
+    list: Vec<(i64, i64)>,
+}
+
+impl Naps {
+    /// 이보다 짧은 차이는 시계를 맞춘 것일 수 있다
+    const LEAST: i64 = 20_000_000;
+
+    fn note(&mut self, wall: i64, awake: i64) {
+        if let Some((w, a)) = self.last.replace((wall, awake)) {
+            let slept = (wall - w) - (awake - a);
+            if slept > Self::LEAST {
+                self.list.push((w, slept));
+                if self.list.len() > 16 {
+                    self.list.remove(0);
+                }
+            }
+        }
+    }
+
+    /// at 이후로 잠들어 있던 시간
+    fn since(&self, at: i64) -> i64 {
+        self.list.iter().filter(|(start, _)| at <= *start).map(|(_, slept)| slept).sum()
+    }
+}
+
+static NAPS: Mutex<Naps> = Mutex::new(Naps { last: None, list: Vec::new() });
+
+/// PC가 잠들었다 깼는지 본다. 미디어 스레드가 계속 부른다.
+fn note_nap() {
+    let mut awake = 0;
+    if unsafe { QueryUnbiasedInterruptTime(&mut awake) }.as_bool() {
+        NAPS.lock().unwrap().note(now_filetime(), awake as i64);
+    }
+}
+
 /// 마지막으로 알린 위치에서 지금까지 흐른 위치 (초). last, now: 100ns 단위 시각
 fn flowed(position: f64, last: i64, now: i64, rate: f64) -> f64 {
     if last > 0 && now > last { position + (now - last) as f64 / 1e7 * rate } else { position }
@@ -884,7 +927,7 @@ fn timeline(s: &Session, rate: Option<f64>) -> windows::core::Result<(f64, f64, 
     // 위치는 상태가 바뀔 때만 갱신되는 앱이 많아서, 재생 중이면 마지막 갱신 이후 흐른 시간을 배속만큼 더한다
     let last = tl.LastUpdatedTime()?.UniversalTime;
     if let Some(rate) = rate {
-        pos = flowed(pos, last, now_filetime(), rate);
+        pos = flowed(pos, last, now_filetime() - NAPS.lock().unwrap().since(last), rate);
     }
     let duration = real_length(end - start);
     if duration > 0.0 {
@@ -1168,6 +1211,24 @@ mod tests {
         // 다른 앱은 그림을 스스로 바꾼다
         assert!(a.due("P#0", "1", Track { artist: true, ..Default::default() }, at(0)) && a.changed("P#0", Some("표지")));
         assert!(a.due("P#0", "2", Track::default(), at(100)) && a.changed("P#0", Some("표지")) && !a.hides("P#0"));
+    }
+
+    #[test]
+    fn time_does_not_flow_while_the_pc_sleeps() {
+        let sec = 10_000_000;
+        let mut naps = Naps::default();
+        // 깨어 있던 시각(awake)은 잠든 동안 멈춘다. 100초에 잠들어 700초에 깼다.
+        for (wall, awake) in [(99, 9), (100, 10), (700, 10), (701, 11)] {
+            naps.note(wall * sec, awake * sec);
+        }
+        assert_eq!(naps.since(40 * sec), 600 * sec);
+        // 깬 뒤에 앱이 위치를 새로 알렸으면 빼지 않는다
+        assert_eq!((naps.since(700 * sec), naps.since(701 * sec)), (0, 0));
+        // PC가 바빠 늦게 본 것과 시계가 조금 맞춰진 것은 잠든 것이 아니다
+        naps.note(731 * sec, 40 * sec);
+        naps.note(725 * sec, 41 * sec);
+        assert_eq!(naps.since(701 * sec), 0);
+        assert_eq!(flowed(30.0, 40 * sec, 701 * sec - naps.since(40 * sec), 1.0), 91.0);
     }
 
     #[test]

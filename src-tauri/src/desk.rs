@@ -88,6 +88,8 @@ static SEATED: AtomicU32 = AtomicU32::new(0);
 static DRAWN: Mutex<Option<Drawn>> = Mutex::new(None);
 /// 열려 있는 패널에 필요한 높이(CSS px)와, 화면에 마지막으로 알려 준 자리
 static PANEL_NEED: AtomicI32 = AtomicI32::new(0);
+/// 패널 창을 몇 번 열었는지
+static OPENS: AtomicU32 = AtomicU32::new(0);
 static PANEL_AT: Mutex<Option<At>> = Mutex::new(None);
 /// 작업 표시줄에 붙은 창 안에서 상태창이 보이는 부분 (왼쪽 끝, 오른쪽 끝). 창 전체가 상태창이면 둘 다 0
 static EDGES: [AtomicI32; 2] = [AtomicI32::new(0), AtomicI32::new(0)];
@@ -248,6 +250,7 @@ impl At {
 
 #[derive(Clone, serde::Serialize)]
 struct Opened {
+    n: u32,
     view: String,
     #[serde(flatten)]
     at: At,
@@ -328,6 +331,11 @@ fn follow_panel(app: &AppHandle) {
     }
 }
 
+/// 지금까지 패널 창을 연 횟수
+pub fn opens() -> u32 {
+    OPENS.load(Ordering::SeqCst)
+}
+
 /// need: 보여 줄 내용의 높이(CSS px). 위아래 중 어느 쪽으로 열지 고르는 데 쓴다.
 pub fn panel_show(app: &AppHandle, open: bool, view: &str, need: f64) {
     let panel = hwnd(&PANEL);
@@ -378,7 +386,8 @@ pub fn panel_show(app: &AppHandle, open: bool, view: &str, need: f64) {
         }
         PANEL_OPEN.store(true, Ordering::SeqCst);
         request_relayout();
-        let _ = app.emit("ui-open", Opened { view: view.to_string(), at });
+        let n = OPENS.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ = app.emit("ui-open", Opened { n, view: view.to_string(), at });
     }
 }
 

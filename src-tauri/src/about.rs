@@ -1,4 +1,4 @@
-//! 정보 창: 이름, 버전, 홈페이지. 메뉴에서 고를 때 만들고, 닫으면 화면까지 없어져 메모리를 쓰지 않는다.
+//! 정보 창: 이름, 버전, 홈페이지, 후원 링크. 메뉴에서 고를 때 만들고, 닫으면 화면까지 없어져 메모리를 쓰지 않는다.
 
 use crate::{APP_NAME, APP_PAGE, lang, tr};
 use std::sync::Mutex;
@@ -7,12 +7,18 @@ use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
 pub const LABEL: &str = "about";
 
+/// 후원 페이지. 저장소의 .github/FUNDING.yml, README와 같아야 한다 (tests/strings_test.py).
+const SPONSOR: [(&str, &str); 2] = [
+    ("GitHub Sponsors", "https://github.com/sponsors/chrisbk1111"),
+    ("Buy Me a Coffee", "https://buymeacoffee.com/chrisbk"),
+];
+
 pub fn title() -> String {
     tr("about").replace("{app}", APP_NAME)
 }
 
 pub fn open(app: &AppHandle) {
-    show(app, LABEL, "about.html", title(), (340.0, 330.0));
+    show(app, LABEL, "about.html", title(), (340.0, 400.0));
 }
 
 /// 메뉴에서 여는 작은 창 하나 (연결 창도 쓴다). 이미 열려 있으면 그 창을 앞으로 가져온다.
@@ -55,6 +61,7 @@ pub fn show(app: &AppHandle, label: &'static str, file: &'static str, title: Str
 pub fn about() -> serde_json::Value {
     serde_json::json!({
         "name": APP_NAME, "version": env!("CARGO_PKG_VERSION"), "page": APP_PAGE, "lang": lang::now(),
+        "sponsor": SPONSOR.map(|(name, _)| name),
         "logo": include_str!("../icons/icon.svg"),
     })
 }
@@ -63,6 +70,14 @@ pub fn about() -> serde_json::Value {
 #[tauri::command]
 pub fn open_page() {
     browse(APP_PAGE);
+}
+
+/// 후원 페이지를 기본 브라우저로 연다. 화면은 몇 번째인지만 알린다.
+#[tauri::command]
+pub fn open_sponsor(n: usize) {
+    if let Some((_, url)) = SPONSOR.get(n) {
+        browse(url);
+    }
 }
 
 fn browse(url: &str) {

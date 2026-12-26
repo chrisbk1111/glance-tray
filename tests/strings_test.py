@@ -105,6 +105,12 @@ def test_names(_):
     owner = re.fullmatch(r"https://github\.com/([A-Za-z0-9-]+)/glance-tray", conf["bundle"]["homepage"])[1]
     assert id == f"io.github.{owner}.taskbarstatus" and conf["bundle"]["publisher"] == owner
     assert manifest["browser_specific_settings"]["gecko"]["id"] == f"taskbar-status@{owner}.github.io"
+    # 후원 주소는 앱(about.rs)과 저장소의 Sponsor 버튼, README 두 개가 같다
+    fund = dict(line.split(": ") for line in read(".github/FUNDING.yml").split("\n") if line)
+    pages = [f"https://github.com/sponsors/{fund['github']}", f"https://buymeacoffee.com/{fund['buy_me_a_coffee']}"]
+    assert fund["github"] == owner and re.findall(r'\("[^"]+", "(https://[^"]+)"\)', read("src-tauri/src/about.rs")) == pages, pages
+    for f in ("README.md", "README.ko.md"):
+        assert all(re.search(rf'(\]\(|href="){re.escape(p)}[)"]', read(f)) for p in pages), f
     cargo, credit = read("src-tauri/Cargo.toml"), f"Copyright (c) 2026 {owner}"
     assert f'authors = ["{owner}"]' in cargo and f'repository = "{conf["bundle"]["homepage"]}"' in cargo
     assert 'license = "MIT"' in cargo and json.loads(read("package.json"))["license"] == conf["bundle"]["license"] == "MIT"

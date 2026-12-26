@@ -920,7 +920,7 @@ function fadeOut(el){
    ===================================================================== */
 const toMaster = msg => { if (IS_MASTER) Master.act(msg); else emit('ui-action', msg); };
 /* 패널 창은 보이는 자리만 마우스를 받고, 보여 줄 것이 없으면 창을 숨긴다 */
-let lastRects = '';
+let lastRects = '', opened = null;
 function pushRects(rects){
   if (IS_MASTER) return;
   const key = JSON.stringify(rects.map(r => r.map(Math.round)));
@@ -928,7 +928,8 @@ function pushRects(rects){
 }
 function hideWindow(){
   if (IS_MASTER || Panel.isOpen || List.isOpen) return;
-  pushRects([]); invoke('panel_show', { open:false });
+  // 숨기려는 사이에 다시 열렸으면 앱이 무시하도록, 어느 때 연 것을 숨기는지 알린다
+  pushRects([]); invoke('panel_show', { open:false, opened });
 }
 
 const Panel = (() => {
@@ -1177,7 +1178,7 @@ const List = (() => {
 if (!IS_MASTER){
   listen('ui-sync', snap => (snap.view === 'list' ? List : Panel).sync(snap));
   listen('ui-assets', a => { Object.assign(ASSETS, a); Panel.redraw(); List.redraw(); });
-  listen('ui-open', at => at.view === 'list' ? List.open(at) : Panel.open(null, at.below));
+  listen('ui-open', at => { opened = at.n; at.view === 'list' ? List.open(at) : Panel.open(null, at.below); });
   listen('ui-move', at => { Panel.move(at); List.move(at); });
   listen('ui-close', () => { Panel.close(); List.close(); });
   document.addEventListener('keydown', ev => { if (ev.key === 'Escape') emit('ui-action', { a:'close' }); });

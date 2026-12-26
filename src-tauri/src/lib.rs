@@ -269,13 +269,18 @@ fn pill_at() -> serde_json::Value {
     serde_json::Value::Null
 }
 
-/// 패널 창을 상태창 바로 위(자리가 없으면 아래)에 띄우거나 숨긴다. view: "panel" 자세히 보기 | "list" 목록, need: 내용 높이
+/// 패널 창을 상태창 바로 위(자리가 없으면 아래)에 띄우거나 숨긴다. view: "panel" 자세히 보기 | "list" 목록, need: 내용 높이,
+/// opened: 숨길 때, 몇 번째로 연 것을 숨기려는지 (그 뒤에 다시 열렸으면 숨기지 않는다)
 #[tauri::command]
-fn panel_show(app: AppHandle, open: bool, view: Option<String>, need: Option<f64>) {
+fn panel_show(app: AppHandle, open: bool, view: Option<String>, need: Option<f64>, opened: Option<u32>) {
+    #[cfg(windows)]
+    if !open && opened.is_some_and(|n| n != desk::opens()) {
+        return;
+    }
     #[cfg(windows)]
     desk::panel_show(&app, open, view.as_deref().unwrap_or("panel"), need.unwrap_or(PANEL_H));
     #[cfg(not(windows))]
-    let _ = (app, open, view, need);
+    let _ = (app, open, view, need, opened);
 }
 
 /// 바탕화면에서 상태창을 끌기 시작한다. x, y: 상태창 안에서 잡은 곳
@@ -693,7 +698,7 @@ pub fn run() {
     }
     tauri::Builder::default()
         .manage(Shared { link, ..Default::default() })
-        .invoke_handler(tauri::generate_handler![set_hit_rects, get_settings, screen_ready, media_cmd, volume_cmd, site_icons, close_cmd, panel_show, pill_at, pill_drag, hide_app, sleep_cmd, set_pill_visible, copy_cmd, about::about, about::open_page, connect::connect_list, connect::connect_icon, connect::connect_open])
+        .invoke_handler(tauri::generate_handler![set_hit_rects, get_settings, screen_ready, media_cmd, volume_cmd, site_icons, close_cmd, panel_show, pill_at, pill_drag, hide_app, sleep_cmd, set_pill_visible, copy_cmd, about::about, about::open_page, about::open_sponsor, connect::connect_list, connect::connect_icon, connect::connect_open])
         .on_menu_event(|app, event| on_menu(app, event.id().as_ref()))
         .setup(|app| {
             let handle = app.handle().clone();

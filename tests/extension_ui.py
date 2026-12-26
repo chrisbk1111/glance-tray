@@ -542,7 +542,27 @@ def test_level_survives_an_extension_update(browser):
     assert not page.errors, page.errors
 
 
-TESTS = [test_each_tab_gets_its_own_card_and_commands, test_nothing_is_sent_before_the_user_agrees,
+def test_paused_downloads_are_not_in_progress(browser):
+    page = background(browser, "window.items = [];")
+    page.evaluate("""() => { chrome.permissions.contains = async () => true;
+      chrome.downloads = { onCreated: hub2(), onChanged: hub2(), search: async () => items };
+      function hub2(){ const fns = []; return { addListener: f => fns.push(f), fire: () => fns.forEach(f => f()) }; } }""")
+    page.evaluate("""() => { items = [{ totalBytes:100, bytesReceived:90, paused:true, incognito:false }, { totalBytes:100, bytesReceived:20, paused:false, incognito:false }];
+      on.granted.fire({ permissions:['downloads'] }); }""")
+    page.wait_for_timeout(200)
+    sent = "toApp.filter(m => m.type === 'download').at(-1)?.active"
+    assert page.evaluate(sent) == {"progress": .2}
+    # 모두 멈추면 표시를 지우고, 계속하면 다시 나온다
+    page.evaluate("() => { items[1].paused = true; chrome.downloads.onChanged.fire(); }")
+    page.wait_for_timeout(200)
+    assert page.evaluate(sent) is None
+    page.evaluate("() => { items[0].paused = false; chrome.downloads.onChanged.fire(); }")
+    page.wait_for_timeout(200)
+    assert page.evaluate(sent) == {"progress": .9}
+    assert not page.errors, page.errors
+
+
+TESTS = [test_paused_downloads_are_not_in_progress, test_each_tab_gets_its_own_card_and_commands, test_nothing_is_sent_before_the_user_agrees,
          test_the_welcome_page_opens_only_when_needed, test_welcome_page, test_odd_values_from_a_page_are_cleaned, test_pictures_are_not_fetched_from_the_home_network,
          test_everything_is_sent_again_when_the_app_restarts, test_updating_the_extension_keeps_the_volume, test_level_survives_an_extension_update, test_page_volume_is_a_multiplier, test_pause_never_starts_anything,
          test_volume_comes_back_when_the_app_is_gone, test_big_pictures_are_made_smaller,

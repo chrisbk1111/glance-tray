@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0-beta.19
+- **About** in the menu now has links to support the project on GitHub Sponsors and Buy Me a Coffee. They only open in your browser when you click them.
+
+## 0.2.0-beta.18
+- After the PC wakes from sleep, the elapsed time no longer jumps ahead by the time it slept.
+- Opening the panel or the list again just as it closes no longer leaves it hidden now and then.
+- Browser extension 0.1.11: paused downloads no longer count as in progress. This part reaches you when the extension itself is updated.
+
 ## 0.2.0-beta.17
 - Long titles no longer stay blank now and then after you switch cards. The site or artist line was there, but the title line was empty until it was drawn again.
 

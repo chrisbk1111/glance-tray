@@ -110,7 +110,7 @@ async function refreshDownloads(){
   try {
     if (api.downloads && await api.permissions.contains({ permissions: ['downloads'] })){
       const active = await api.downloads.search({ state: 'in_progress', limit: 0 });
-      items = active.filter(item => !item.incognito);
+      items = active.filter(item => !item.incognito && !item.paused);     // 멈추거나 다시 시작하면 onChanged가 알려 준다
     }
   } catch { /* 권한이 회수되면 표시를 지운다. */ }
   if (revision !== downloadRevision) return;

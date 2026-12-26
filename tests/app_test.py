@@ -1116,6 +1116,11 @@ def test_about_window(app):
         app.ev("document.querySelector('button').click()", "about")
         until(OPENED.exists, "주소를 엶")
         assert OPENED.read_text() == PAGE
+        for i, address in enumerate((f"https://github.com/sponsors/{OWNER}", "https://buymeacoffee.com/chrisbk")):
+            OPENED.unlink()
+            app.ev(f"document.querySelectorAll('#sponsor button')[{i}].click()", "about")
+            until(OPENED.exists, "후원 주소를 엶")
+            assert OPENED.read_text() == address
         u.PostMessageW(W.HWND(h[0]), 0x10, 0, 0)
         until(lambda: pages() == 2 and not windows(), "창을 닫으면 화면도 없어짐")
         app.pill()

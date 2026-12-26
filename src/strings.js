@@ -98,6 +98,7 @@ window.STRINGS = {
   "about": ["{app} 정보", "About {app}"],
   "about.version": ["버전 {version}", "Version {version}"],
   "about.page": ["GitHub에서 보기", "View on GitHub"],
+  "about.sponsor": ["후원하기", "Support this project"],
 
   "connect": ["브라우저 연결", "Connect a browser"],
   "connect.lead": ["연결하면 소리 나는 탭마다 카드가 따로 나오고, 음량도 탭마다 조절할 수 있어요. 브라우저를 골라 주세요.", "Give every tab that plays sound its own card and its own volume. Choose your browser."],

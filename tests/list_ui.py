@@ -246,5 +246,19 @@ def test_store_app(browser):
     assert not w.errors, w.errors
 
 
+def test_late_hide_names_the_opening(browser):
+    """닫히며 창을 숨기려는 순간 다시 열면, 늦게 닿은 숨기기가 새로 연 것을 숨기면 안 된다. 어느 때 연 것을 숨기려는지 함께 알린다."""
+    w = Windows(browser)
+    w.media(SPOTIFY, YOUTUBE)
+    w.settle(50)
+    for n, view in [(4, "panel"), (5, "list")]:
+        w.fire(w.panel, "ui-sync", {"view": view, "tasks": [], "target": 0})
+        w.fire(w.panel, "ui-open", {"view": view, "x": 40, "room": 900, "n": n})
+        w.fire(w.panel, "ui-close", None)
+        w.panel.wait_for_timeout(600)
+        assert w.panel.evaluate("calls.filter(c => c[0] === 'panel_show').at(-1)[1]") == {"open": False, "opened": n}
+    assert not w.errors, w.errors
+
+
 if __name__ == "__main__":
-    main([test_list, test_switch_from_panel, test_quit, test_store_app])
+    main([test_list, test_switch_from_panel, test_quit, test_store_app, test_late_hide_names_the_opening])
