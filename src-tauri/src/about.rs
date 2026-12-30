@@ -80,7 +80,7 @@ pub fn open_sponsor(n: usize) {
     }
 }
 
-fn browse(url: &str) {
+pub fn browse(url: &str) {
     #[cfg(windows)]
     unsafe {
         use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};

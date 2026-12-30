@@ -5,8 +5,9 @@
   if (globalThis.taskbarStatusBridge) return;
   globalThis.taskbarStatusBridge = true;
   const api = globalThis.browser ?? chrome;
-  const OUT = 'glance-tray:state', IN = 'taskbar-status:do';
+  const OUT = 'glance-tray:state', IN = 'taskbar-status:do', HEARD = 'glance-tray:heard';
   let port = null, last = null, gain = null;       // gain: background.js가 정해 준 음량. 아직 모르면 null
+  let picture = {}, given = null;                  // picture: { url, data }, given: 그 그림을 이미 준 연결
 
   const tell = msg => window.dispatchEvent(new CustomEvent(IN, { detail: JSON.stringify(msg) }));
   function open(){
@@ -21,20 +22,36 @@
       void api.runtime.lastError;
       port = null;
       // 확장 프로그램이 쉬었다 깨어난 경우. 아직 미디어가 있으면 다시 잇는다.
-      setTimeout(() => { if (last && !last.none) send(last); }, 1000);
+      setTimeout(() => { if (last && (!last.none || last.preview)) send(last); }, 1000);
     });
   }
   function send(state){
     last = state;
-    if (state.none && !port) return;
+    if (state.none && !state.preview && !port) return;
     open();
     if (port) port.postMessage(state);
+    if (typeof state.art === 'string' && state.art.startsWith('blob:')) give(state.art);
+  }
+  /* 페이지가 직접 만든 그림(blob:)은 이 페이지에서만 읽을 수 있다. 읽어서 한 번만 넘긴다. */
+  async function give(url){
+    if (picture.url !== url){
+      const mine = picture = { url, data: '' };
+      given = null;
+      try {
+        const blob = await (await fetch(url)).blob();
+        if (blob.size > 8e6) return;
+        mine.data = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(blob); });
+      } catch { return; }
+      if (picture !== mine) return;
+    }
+    if (picture.data && port && given !== port){ given = port; port.postMessage({ picture }); }
   }
   function hear(ev){
     // 확장이 업데이트되면 이 스크립트는 끊긴 채 페이지에 남고, 새것이 하나 더 들어온다. 둘이 다른 음량을 시키지 않게 물러난다.
     if (!api.runtime?.id){ window.removeEventListener(OUT, hear); return; }
     let state; try { state = JSON.parse(ev.detail); } catch { return; }
     if (!state || typeof state !== 'object') return;
+    window.dispatchEvent(new CustomEvent(HEARD));
     if (gain !== null && state.gain !== gain) tell({ do: 'gain', value: gain });
     send(state);
   }

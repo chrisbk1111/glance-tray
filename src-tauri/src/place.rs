@@ -393,6 +393,51 @@ mod tests {
         Some(Spot { x, w: W })
     }
 
+    /// 아무렇게나 놓인 것들 사이에서도 겹치지 않고, 들어갈 곳이 있으면 찾고, 가만히 두면 가장 좋은 자리에 멈춘다.
+    #[test]
+    fn never_overlaps_whatever_comes_and_goes() {
+        let mut seed = 7u64;
+        let mut rnd = |below: i32| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 33) % below as u64) as i32
+        };
+        for _ in 0..300 {
+            let (mut seat, mut now, mut taken, mut natural, start) = (Seat::default(), 0, vec![], NATURAL, rnd(2000));
+            for _ in 0..40 {
+                match rnd(5) {
+                    0 => natural = 2200 + rnd(400),
+                    1 if !taken.is_empty() => _ = taken.remove(rnd(taken.len() as i32) as usize),
+                    2 => (),
+                    _ => {
+                        let l = rnd(3800);
+                        taken.push((l, l + 4 + rnd(900)));
+                    }
+                }
+                let row = Row { natural, start, ..row(&taken) };
+                let best = spot(&row);
+                // 한 칸씩 옮겨 가며 찾은 답과 견준다
+                let fits = |w| (row.gap..=natural + W - w).any(|x| row.free(Spot { x, w }));
+                assert_eq!(best.is_some(), fits(row.least), "{taken:?} {natural}");
+                if let Some(b) = best {
+                    assert!(row.free(b) && b.w >= row.least && (b.w == W || !fits(b.w + row.slack + 1)), "{b:?} {taken:?} {natural}");
+                }
+                now += rnd(400) as i64;
+                let at = seat.settle(now, &row);
+                assert!(at.is_none_or(|s| row.free(s)) && (at.is_some() || best.is_none() || seat.due(now).is_some()), "{at:?} {best:?} {taken:?}");
+            }
+            let row = Row { natural, start, ..row(&taken) };
+            while let Some(wait) = seat.due(now) {
+                now += wait.max(1);
+                seat.settle(now, &row);
+            }
+            let (at, best) = (seat.settle(now, &row), spot(&row));
+            assert_eq!(at.is_some(), best.is_some());
+            if let (Some(a), Some(b)) = (at, best) {
+                assert!(a == b || b != row.home() && b.w < a.w + row.slack, "{a:?} {b:?} {taken:?}");
+            }
+        }
+    }
+
     #[test]
     fn stays_when_nothing_is_in_the_way() {
         assert_eq!(spot(&row(&[])), full(NATURAL));

@@ -29,10 +29,38 @@ pub struct Source {
     pub browser: bool,
     /// Firefox에서 갈라져 나온 브라우저인지
     pub gecko: bool,
+    /// Chrome·Edge에서 '앱으로 설치'한 사이트인지. 자기 창과 이름, 아이콘이 있지만 소리와 프로세스는 브라우저의 것이다.
+    pub web: bool,
 }
 
 impl Source {
+    /// WebView2로 만든 앱. path: 그 앱의 실행 파일 (모르면 None)
+    fn webview(id: &str, path: Option<String>) -> Self {
+        let name = path.as_deref().and_then(|p| p.rsplit('\\').next()).map_or_else(|| crate::lang::tr("app.unknown"), without_exe).to_owned();
+        Self { id: id.into(), path, name: Some(name), browser: false, gecko: false, web: false }
+    }
+
+    /// WebView2로 만든 앱들은 미디어 목록의 앱 ID가 모두 같다. 소리 내는 앱이 바뀌었으면 그 앱으로 바꾸고 true.
+    /// playing: webview_apps가 준 것
+    pub fn follow(&mut self, playing: Vec<String>) -> bool {
+        if !is_webview(&self.id) || playing.is_empty() || (playing.len() == 1 && self.path.as_ref() == playing.first()) || (playing.len() > 1 && self.path.is_none()) {
+            return false;
+        }
+        *self = Self::webview(&self.id, crate::appicon::only_one(playing.into_iter()));
+        true
+    }
+
     pub fn resolve(id: &str) -> Self {
+        if is_webview(id) {
+            return Self::webview(id, webview_app());
+        }
+        if may_be_web_app(id) {
+            let exe = crate::appicon::only_one(crate::quit::windows_of(id).into_iter().filter_map(path));
+            if let Some((b, exe)) = exe.and_then(|p| Some((crate::browsers::identify(&p)?, p))) {
+                let name = crate::appicon::store_name(id).or_else(|| crate::appicon::menu_name(id)).unwrap_or(b.name);
+                return Self { id: id.into(), path: Some(exe), name: Some(name), browser: true, gecko: b.gecko, web: true };
+            }
+        }
         let path = if id.contains('!') {
             None
         } else {
@@ -55,12 +83,13 @@ impl Source {
             name,
             browser,
             gecko,
+            web: false,
         }
     }
 
     /// Microsoft Store 앱이면 패키지 이름
     pub fn package(&self) -> Option<&str> {
-        self.id.split_once('!').map(|(p, _)| p)
+        self.id.split_once('!').filter(|_| !self.web).map(|(p, _)| p)
     }
 
     /// 같은 브라우저인지. 미디어 세션과 확장 프로그램이 알려 주는 앱 ID의 모양이 서로 다르다.
@@ -84,7 +113,7 @@ impl Source {
     }
 
     fn matches(&self, owner: &Owner) -> bool {
-        if self.id.contains('!') {
+        if self.package().is_some() {
             return owner
                 .aumid
                 .as_deref()
@@ -134,6 +163,11 @@ impl Source {
         owner(pid).is_some_and(|o| self.matches(&o))
     }
 
+    /// 이 앱의 창인지. 설치한 사이트는 브라우저의 다른 창과 창에 적힌 앱 ID로 가린다.
+    pub fn owns_window(&self, hwnd: HWND, pid: u32) -> bool {
+        self.owns(pid) && (!self.web || crate::quit::window_app_id(hwnd).is_some_and(|id| id.eq_ignore_ascii_case(&self.id)))
+    }
+
     /// 실행 중인 이 앱의 프로세스들
     pub fn processes(&self) -> Vec<u32> {
         let all = crate::appicon::processes().into_iter().map(|p| p.pid);
@@ -154,7 +188,7 @@ impl Source {
                 }
                 let mut pid = 0;
                 GetWindowThreadProcessId(hwnd, Some(&mut pid));
-                if owner(pid).is_some_and(|o| search.source.matches(&o)) {
+                if search.source.owns_window(hwnd, pid) {
                     let mut buf = [0u16; 1024];
                     let n = GetWindowTextW(hwnd, &mut buf);
                     let title = String::from_utf16_lossy(&buf[..n as usize]);
@@ -176,6 +210,11 @@ impl Source {
             && !title.trim().is_empty()
             && self.windows().iter().any(|(_, window)| youtube_title(window, title))
     }
+}
+
+/// 브라우저에서 설치한 사이트의 앱 ID일 수 있는지. Chrome 계열은 "Chrome._crx_…", Edge는 Store 앱처럼 "사이트-…!App"이다.
+fn may_be_web_app(id: &str) -> bool {
+    id.contains("._crx_") || (id.contains('!') && crate::browsers::identify(id).is_none())
 }
 
 /// 하나가 안 되어도 나머지는 바꾼다. 하나라도 바꿨으면 true.
@@ -213,6 +252,40 @@ pub fn youtube_title(window: &str, title: &str) -> bool {
 struct Owner {
     path: String,
     aumid: Option<String>,
+}
+
+/// WebView2로 화면을 그리는 앱의 소리와 미디어는 앱이 아니라 앱이 띄운 이 프로그램이 낸다. Windows의 미디어 목록에도 앱 이름 대신 이것이 나온다.
+const WEBVIEW: &str = "msedgewebview2.exe";
+
+pub fn is_webview(app_id: &str) -> bool {
+    app_id.eq_ignore_ascii_case(WEBVIEW)
+}
+
+/// 이 프로세스가 WebView2의 것이면 그것을 띄운 앱의 프로세스
+fn host(pid: u32, all: &[crate::appicon::Process]) -> u32 {
+    let find = |pid| all.iter().find(|p: &&crate::appicon::Process| p.pid == pid);
+    let up = |p: &&crate::appicon::Process| is_webview(&p.name).then(|| find(p.parent)).flatten();
+    std::iter::successors(find(pid), up).take(8).last().map_or(pid, |p| p.pid)
+}
+
+/// WebView2로 지금 소리를 내는 앱들의 실행 파일
+pub fn webview_apps(streams: &[Stream]) -> Vec<String> {
+    let mut paths: Vec<_> = streams.iter().filter(|s| s.webview && s.active).map(|s| s.owner.path.clone()).collect();
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+/// WebView2로 재생하는 앱의 실행 파일. 여럿이면 어느 것인지 알 수 없으므로 고르지 않는다.
+pub fn webview_app() -> Option<String> {
+    let playing = webview_apps(&streams());
+    if !playing.is_empty() {
+        return crate::appicon::only_one(playing.into_iter());
+    }
+    // 아직 소리가 나지 않으면, 이 앱 말고 WebView2를 쓰는 앱이 하나뿐일 때만 그것으로 본다
+    let (all, mine) = (crate::appicon::processes(), path(std::process::id()));
+    let hosts = all.iter().filter(|p| is_webview(&p.name)).map(|p| host(p.pid, &all)).filter_map(path);
+    crate::appicon::only_one(hosts.filter(|p| Some(p) != mine.as_ref()))
 }
 
 fn owner(pid: u32) -> Option<Owner> {
@@ -266,7 +339,9 @@ pub fn launcher() -> Option<String> {
 }
 
 pub struct Stream {
+    /// 소리를 내는 프로세스. WebView2의 소리면 그것을 띄운 앱의 프로세스
     pid: u32,
+    webview: bool,
     owner: Owner,
     active: bool,
     volume: ISimpleAudioVolume,
@@ -294,9 +369,16 @@ impl Stream {
             if (control.vtable().GetProcessId)(control.as_raw(), &mut pid) != S_OK {
                 return None;
             }
+            let mut owner = owner(pid)?;
+            let webview = owner.path.rsplit('\\').next().is_some_and(is_webview);
+            if webview {
+                pid = host(pid, &crate::appicon::processes());
+                owner = self::owner(pid)?;
+            }
             Some(Self {
                 pid,
-                owner: owner(pid)?,
+                webview,
+                owner,
                 active: state == AudioSessionStateActive,
                 volume: session.cast().ok()?,
             })
@@ -357,6 +439,7 @@ mod tests {
             name: None,
             browser: true,
             gecko: false,
+            web: false,
         };
         let owner = |s: &str| Owner {
             path: s.into(),
@@ -372,6 +455,49 @@ mod tests {
             aumid: Some("Vendor_123!Music".into())
         }));
         assert!(!source.set(&[], Some(23), None));
+    }
+
+    /// YouTube Music처럼 Chrome·Edge에서 앱으로 설치한 사이트: 음량은 브라우저 것으로 조절하고, 브라우저의 확장과 이어지면 같은 재생으로 본다
+    #[test]
+    fn site_installed_as_an_app_belongs_to_its_browser() {
+        for (id, may) in [("Chrome._crx_cinhimbnkkaeohfgghhklpknlkf", true), ("music.youtube.com-9E6FBF5B_adhgtdfyjsqw2!App", true), ("Chrome", false), ("F0DC299D809B9700", false), ("Mozilla.Firefox_n80bbvh6b1yt2!App", false), (r"C:\a\b.exe", false)] {
+            assert_eq!(may_be_web_app(id), may, "{id}");
+        }
+        let chrome = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
+        let source = |id: &str, web| Source { id: id.into(), path: Some(chrome.into()), name: None, browser: true, gecko: false, web };
+        let owner = Owner { path: chrome.into(), aumid: None };
+        for id in ["Chrome._crx_cinhimbnkkaeohfgghhklpknlkf", "music.youtube.com-9E6FBF5B_adhgtdfyjsqw2!App"] {
+            let app = source(id, true);
+            assert!(app.matches(&owner) && app.package().is_none() && app.may_be(&source("Chrome", false)), "{id}");
+        }
+        // 창이 없으면 지금까지처럼 다룬다
+        assert!(!Source::resolve("없는.사이트-1_2!App").web && !Source::resolve("Chrome._crx_nothing").web);
+    }
+
+    /// WhatsApp처럼 화면을 WebView2로 그리는 앱은 미디어 목록과 소리 목록에 모두 msedgewebview2.exe로 나온다 (보이지 않는 창으로 확인).
+    /// 그대로 쓰면 그런 앱 모두의 음량을 한꺼번에 바꾼다.
+    #[test]
+    fn webview_belongs_to_the_app_that_started_it() {
+        let p = |pid, parent, name: &str| crate::appicon::Process { pid, parent, name: name.into() };
+        let all = [p(1, 0, "explorer.exe"), p(10, 1, "Player.exe"), p(11, 10, "msedgewebview2.exe"), p(12, 11, "MSEdgeWebView2.exe"), p(20, 99, "msedgewebview2.exe"), p(30, 31, "msedgewebview2.exe"), p(31, 30, "msedgewebview2.exe")];
+        // 소리를 내는 것은 두 단계 아래의 프로세스다
+        assert_eq!([12, 11, 10, 1].map(|pid| host(pid, &all)), [10, 10, 10, 1]);
+        // 앱이 먼저 꺼졌거나 모르는 프로세스
+        assert_eq!([20, 7].map(|pid| host(pid, &all)), [20, 7]);
+        host(30, &all);     // 번호가 다시 쓰여 돌고 돌아도 끝난다
+
+        let mut app = Source::webview("msedgewebview2.exe", None);
+        assert!(app.exe().is_none() && !app.browser && !app.follow(vec![]));
+        let (a, b) = (r"C:\A\Player.exe".to_string(), r"C:\B\chat.exe".to_string());
+        assert!(app.follow(vec![a.clone()]) && !app.follow(vec![a.clone()]));
+        assert_eq!((app.name.as_deref(), app.exe()), (Some("Player"), Some(a.as_str())));
+        let owner = |path: &str| Owner { path: path.into(), aumid: None };
+        assert!(app.matches(&owner(&a)) && !app.matches(&owner(&b)) && !app.matches(&owner(r"C:\x\msedgewebview2.exe")));
+        // 멈춘 동안에는 마지막 앱으로 두고, 다른 앱이 재생하면 옮겨 간다
+        assert!(!app.follow(vec![]) && app.exe() == Some(&a) && app.follow(vec![b.clone()]) && app.exe() == Some(&b));
+        // 둘이 함께 소리를 내면 어느 것인지 모른다. 엉뚱한 앱의 음량을 바꾸지 않는다.
+        assert!(app.follow(vec![a.clone(), b]) && app.exe().is_none() && !app.matches(&owner(&a)));
+        assert!(!Source::resolve("Spotify.exe").follow(vec![a]));
     }
 
     /// 앱이 소리를 여러 갈래로 낼 때, 그중 하나가 막 없어졌어도 나머지는 조절된다
@@ -404,6 +530,7 @@ mod tests {
             name: None,
             browser: false,
             gecko: false,
+            web: false,
         };
         let linked = source(r"C:\New\new.exe", Some(r"C:\New\new.exe"));
         assert!(source("NewBrowser", Some(r"c:\new\NEW.exe")).may_be(&linked));

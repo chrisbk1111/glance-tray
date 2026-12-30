@@ -16,7 +16,7 @@
 
 use crate::lang::tr;
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use windows::Win32::Foundation::{CloseHandle, HWND};
@@ -62,9 +62,11 @@ pub struct Job {
     key: String,
     /// 아이콘을 찾을 앱 ID (탐색기는 explorer.exe로 바꿔 둔다)
     app: String,
+    /// 브라우저인지. 다운로드 하나 때문에 통째로 끄지 않는다.
+    browser: bool,
     /// 버튼 이름 (예: "파일 탐색기 - 실행 중인 창 1개")
     name: String,
-    /// 0~1
+    /// 0~1. 얼마나 됐는지 알려 주지 않는 작업은 0이나 None이다.
     value: Option<f64>,
     /// 같은 프로세스의 복사 창이 있으면 그 정보
     info: Option<CopyInfo>,
@@ -118,7 +120,8 @@ fn looks(passed: u64, seen: Option<u64>) -> (bool, Option<u64>) {
 fn run(app: AppHandle, uia: IUIAutomation, cond: IUIAutomationCondition, walker: IUIAutomationTreeWalker) {
     let mut last: Vec<Job> = Vec::new();
     let mut last_sent = Instant::now();
-    let mut icons_sent: HashSet<String> = HashSet::new();
+    let mut browsers: HashMap<String, bool> = HashMap::new();
+    let mut icons = crate::media::Icons::default();
     let link = app.state::<crate::Shared>().link.clone();
     let win10 = windows_10();
     let mut looked = None;
@@ -175,18 +178,21 @@ fn run(app: AppHandle, uia: IUIAutomation, cond: IUIAutomationCondition, walker:
         if classic {
             for (key, app, value) in link.downloads() {
                 let name = crate::browsers::identify(&app).map(|b| b.name).unwrap_or_else(|| tr("app.browser").into());
-                jobs.push(Job { key: format!("download:{key}"), app, name, value, info: None });
+                jobs.push(Job { key: format!("download:{key}"), app, browser: true, name, value, info: None });
             }
         }
         // 화면이 들을 준비가 되기 전의 진행률은 아직 보내지 않은 것으로 둔다
         if !app.state::<crate::Shared>().screen.ready() {
             jobs.clear();
         }
-        for j in &jobs {
-            if icons_sent.insert(j.app.clone()) {
-                crate::media::emit_icon(&app, &j.app);
-            }
+        browsers.retain(|app, _| jobs.iter().any(|j| &j.app == app));
+        for j in jobs.iter_mut().filter(|j| !j.browser) {
+            j.browser = *browsers.entry(j.app.clone()).or_insert_with(|| crate::audio::Source::resolve(&j.app).browser);
         }
+        for j in &jobs {
+            icons.send(&app, &j.app);
+        }
+        icons.keep(|id| jobs.iter().any(|j| j.app == id));
         if jobs != last || (!jobs.is_empty() && last_sent.elapsed() > Duration::from_secs(2)) {
             let _ = app.emit("jobs", &jobs);
             last_sent = Instant::now();
@@ -221,8 +227,7 @@ fn read(uia: &IUIAutomation, cond: &IUIAutomationCondition, walker: &IUIAutomati
             let value = unsafe { pb.GetCurrentPropertyValue(UIA_RangeValueValuePropertyId) }
                 .ok()
                 .and_then(|v| f64::try_from(&v).ok())
-                .unwrap_or(0.0)
-                .clamp(0.0, 1.0);
+                .map(|v| v.clamp(0.0, 1.0));
             let Ok(button) = (unsafe { walker.GetParentElement(&pb) }) else { continue };
             let id = unsafe { button.CurrentAutomationId() }.map(|b| b.to_string()).unwrap_or_default();
             let mut name = unsafe { button.CurrentName() }.map(|b| b.to_string()).unwrap_or_default();
@@ -234,7 +239,7 @@ fn read(uia: &IUIAutomation, cond: &IUIAutomationCondition, walker: &IUIAutomati
                 name = crate::appicon::store_name(&key).unwrap_or_default();
             }
             let app = if key.to_lowercase().contains("microsoft.windows.explorer") { "explorer.exe".to_string() } else { key.clone() };
-            out.push(Job { key, app, name, value: Some(value), info: None });
+            out.push(Job { key, app, browser: false, name, value, info: None });
         }
     }
     Some(out)
@@ -387,7 +392,9 @@ fn taskbars(all: bool) -> Vec<HWND> {
 // 작업 표시줄은 한 앱의 여러 작업을 합쳐 표시한다. 대상을 특정할 수 없으면 진행률만 보인다.
 fn unique_info<'a>(app: &str, infos: &'a [(String, CopyInfo)]) -> Option<&'a CopyInfo> {
     let app = app.to_lowercase();
-    let mut matches = infos.iter().filter(|(exe, _)| app.contains(exe.as_str()));
+    // 실행 파일 이름을 알면 똑같아야 한다. explorer++.exe의 진행률에 탐색기의 복사 창을 붙이면 엉뚱한 복사가 취소된다.
+    let name = app.strip_suffix(".exe").map(|path| path.rsplit(['\\', '/']).next().unwrap_or(path));
+    let mut matches = infos.iter().filter(|(exe, _)| name.map_or_else(|| app.contains(exe.as_str()), |name| name == exe));
     let (_, info) = matches.next()?;
     (matches.next().is_none() && !info.token.is_empty()).then_some(info)
 }
@@ -407,6 +414,7 @@ fn merge_copies(jobs: &mut Vec<Job>, infos: &[(String, CopyInfo)], classic: bool
         jobs.push(Job {
             key: format!("copy:{}", info.win),
             app: "explorer.exe".into(),
+            browser: false,
             name: tr("app.explorer").into(),
             value: info.progress,
             info: Some(info.clone()),
@@ -812,6 +820,12 @@ mod tests {
         });
         let mut windows = vec![copy(1)];
         assert!(unique_info("explorer.exe", &windows).unwrap().can_cancel);
+        assert!(unique_info(r"C:\Windows\explorer.exe", &windows).is_some());
+        for other in [r"C:\Tools\explorer++.exe", r"C:\Tools\MyExplorer.exe", r"{GUID}\explorer\setup.exe"] {
+            assert!(unique_info(other, &windows).is_none(), "{other}");
+        }
+        let named = vec![("dopus".to_string(), copy(1).1)];
+        assert!(unique_info("GPSoftware.DOpus", &named).is_some(), "실행 파일 이름을 모르는 ID는 이름이 들어 있는지 본다");
         windows.push(copy(2));
         assert!(unique_info("explorer.exe", &windows).is_none());
         windows.pop();

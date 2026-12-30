@@ -125,6 +125,13 @@ button:disabled{opacity:.3;pointer-events:none}
 .card:hover{background:var(--card-hover)}
 .card.on::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;box-shadow:inset 0 0 0 1.5px var(--fg3)}
 
+/* 목록의 바깥쪽 끝 구석에 있는 설정 버튼 */
+#gear{position:fixed;z-index:31;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;color:var(--fg2);background:var(--float);
+  box-shadow:inset 0 0 0 .5px var(--panel-line),0 3px 10px rgba(0,0,0,.13);transition:background-color .15s,color .15s}
+#gear[hidden]{display:none}
+#gear:hover{color:var(--fg);background:var(--card-hover)}
+#gear svg{width:14px;height:14px}
+
 /* ---------- 상세 패널 ---------- */
 #panel{position:fixed;width:340px;z-index:30;border-radius:20px;padding:16px 16px 18px;
   background:var(--panel);box-shadow:inset 0 0 0 .5px var(--panel-line),0 12px 32px rgba(0,0,0,.18),0 2px 8px rgba(0,0,0,.08)}
@@ -190,6 +197,7 @@ img.inky{--plate:light-dark(transparent,#e4e6ea)}
 .foot button[data-a=hide] svg{width:16px;height:16px}
 .foot button[data-a=wake]{display:flex;align-items:center;gap:5px;padding:0 7px 0 6px;font-size:11.5px;color:var(--fg2);background:none}
 .foot button[data-a=wake] svg{width:13px;height:13px;flex:none}
+.foot button[data-a=quit]{flex:0 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .foot button[hidden]{display:none}
 .foot button:hover{background:var(--press)}
 .foot button:active{transform:scale(.96)}
@@ -206,10 +214,17 @@ img.inky{--plate:light-dark(transparent,#e4e6ea)}
 .f-rows dt{color:var(--fg2)}
 .f-rows dd{margin:0;min-width:0;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .f-btns{display:flex;gap:8px;margin-top:16px}
-.f-btns button{flex:1;height:34px;border-radius:10px;background:var(--hover);font-size:13px;font-weight:500;transition:background-color .15s,transform .15s}
+.f-btns button{flex:1;min-width:0;height:34px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-radius:10px;background:var(--hover);font-size:13px;font-weight:500;transition:background-color .15s,transform .15s}
 .f-btns button:hover{background:var(--press)}
 .f-btns button:active{transform:scale(.97)}
 .f-btns button.prim{background:var(--fg);color:var(--on-fg)}
+
+/* 새 버전 알림 */
+.p-app button[data-a=notes]{color:var(--accent);font-weight:500;margin-left:2px}
+.p-app button[data-a=notes]:hover{text-decoration:underline}
+.u-title{font-size:16px;font-weight:600;line-height:21px}
+.u-how{margin:12px 0 0;font-size:12.5px;line-height:18px;color:var(--fg2);word-break:keep-all;overflow-wrap:anywhere}
+.bar[hidden],.f-track[hidden],.f-btns[hidden]{display:none}
 
 /* 브라우저 미리보기(앱 밖)에서만: 바탕과 작업 표시줄 자리를 흐릿하게 그린다 */
 body.preview{background:linear-gradient(160deg,#dfe7f2,#cfd9e8)}
@@ -219,7 +234,7 @@ body.preview::after{content:"";position:fixed;left:0;right:0;bottom:-4px;height:
   body.preview::after{background:rgba(30,32,38,.85);border-color:rgba(255,255,255,.08)}
 }
 /* ---------- 창별 배치 ---------- */
-body.view-pill #panel, body.view-pill #list, body.view-panel #pill{display:none!important}
+body.view-pill #panel, body.view-pill #list, body.view-pill #gear, body.view-panel #pill{display:none!important}
 body.view-pill{--pill-x:0px;--pill-w:min(100vw,280px)}
 /* 좁은 상태창: 제목 자리를 남기려고 버튼은 재생(작업이면 첫 버튼)만 둔다. 나머지는 패널과 목록에 있다.
    폭이 변하는 중에 버튼이 툭 사라지지 않게 접히며 흐려진다. */
@@ -246,6 +261,20 @@ body.view-pill #pill{height:min(100vh, var(--pill-h))}
 body.view-pill #pill.floating{bottom:0;box-shadow:inset 0 0 0 .5px var(--panel-line)}
 body.view-panel #panel{left:10px;bottom:10px;transform-origin:170px 100%}
 body.view-panel #panel.below{top:10px;bottom:auto;transform-origin:170px 0}
+/* Windows 고대비: 브라우저가 배경색과 그림자를 지우므로, 그것으로만 그린 막대와 테두리를 시스템 색으로 다시 그린다 */
+@media (forced-colors:active){
+  :root{--track:color-mix(in srgb,CanvasText 35%,Canvas)}
+  .bar,.vol-meter,.s-track span,.f-track,.seg-i,#panel-dots .dot,.bar i,.vol-meter i,.s-track i,.f-track i,.thumb,.done-badge{forced-color-adjust:none}
+  .bar,.vol-meter,.s-track span,.f-track,.seg-i,#panel-dots .dot{background:var(--track);opacity:1}
+  .bar i,.vol-meter i,.s-track i,.f-track i,.seg-i.new,#panel-dots .dot.on,#panel-dots .dot.new,.done-badge{background:Highlight;opacity:1}
+  .thumb{background:CanvasText;opacity:1}
+  .show-volume .bar{opacity:0}
+  .done-badge{color:HighlightText;box-shadow:none}
+  .vol-controls input{forced-color-adjust:none;--fg:Highlight}
+  #panel,.card,#gear,#pill.floating,.f-btns button,.foot button[data-a=quit]{outline:1px solid CanvasText;outline-offset:-1px}
+  .card.on,.ctl button:hover,.ctl button.hov,.m-ctl button:hover,#gear:hover,.card:hover,.f-btns button:hover,.foot button:hover{outline:2px solid Highlight;outline-offset:-2px}
+  #pill.arrive::before{outline:2px solid Highlight;outline-offset:-2px}
+}
 @media (prefers-reduced-motion:reduce){ *{transition-duration:.01ms!important;animation-duration:.01ms!important} }
 </style>
 </head>
@@ -255,6 +284,7 @@ body.view-panel #panel.below{top:10px;bottom:auto;transform-origin:170px 0}
   <div id="panel-stack"></div>
 </div>
 <div id="list" hidden role="listbox" data-tr-label="list"></div>
+<button id="gear" hidden data-tr-label="settings"></button>
 <div id="pill" class="empty" role="group" data-tr-label="pill">
   <div id="pill-dots"></div>
   <div id="wheel-zone" aria-hidden="true">
@@ -369,6 +399,7 @@ function wheelCounter(){
 
 /* ---------- 아이콘 ---------- */
 const I = {
+  app:`<svg viewBox="0 0 64 64"><defs><linearGradient id="app-blue" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3b9bff"/><stop offset="1" stop-color="#4b4fe0"/></linearGradient></defs><rect x="2" y="2" width="60" height="60" rx="15" fill="url(#app-blue)"/><rect x="8" y="20" width="48" height="24" rx="12" fill="#fff"/><circle cx="20" cy="32" r="7" fill="#3f6df0"/><rect x="32" y="29" width="17" height="6" rx="3" fill="#3f6df0" opacity=".45"/></svg>`,
   youtube:`<svg viewBox="0 0 26 26" aria-label="YouTube"><rect x=".5" y="4" width="25" height="18" rx="5" fill="#f03"/><path fill="#fff" d="M10.5 9v8l7-4z"/></svg>`,
   spotify:`<svg viewBox="0 0 26 26"><circle cx="13" cy="13" r="13" fill="#1ed760"/><path d="M11 17.4V8.8l6.6-1.5v8.4" stroke="#0b2a17" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/><circle cx="9.3" cy="17.5" r="2.2" fill="#0b2a17"/><circle cx="15.9" cy="15.8" r="2.2" fill="#0b2a17"/></svg>`,
   media:`<svg viewBox="0 0 26 26"><rect width="26" height="26" rx="7.5" fill="#7a7f8c"/><path d="M11 17.4V8.8l6.6-1.5v8.4" stroke="#fff" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/><circle cx="9.3" cy="17.5" r="2.2" fill="#fff"/><circle cx="15.9" cy="15.8" r="2.2" fill="#fff"/></svg>`,
@@ -383,19 +414,26 @@ const G = {
   pause:`<svg viewBox="0 0 16 16"><rect x="3.6" y="2.8" width="3" height="10.4" rx="1" fill="currentColor"/><rect x="9.4" y="2.8" width="3" height="10.4" rx="1" fill="currentColor"/></svg>`,
   moon:`<svg viewBox="0 0 16 16"><path d="M13.6 9.9A6 6 0 0 1 6.1 2.4a6 6 0 1 0 7.5 7.5z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>`,
   hide:`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M6.6 3.7A6.6 6.6 0 0 1 8 3.5c3.4 0 5.6 2.7 6.3 4.5a7.6 7.6 0 0 1-1.7 2.5M4.3 4.7A7.6 7.6 0 0 0 1.7 8c.7 1.8 2.9 4.5 6.3 4.5a6.6 6.6 0 0 0 3.2-.8M6.7 6.7a1.9 1.9 0 0 0 2.6 2.6M2.6 2.6l10.8 10.8"/></svg>`,
+  gear:`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><path d="M6.9 1.9h2.2l.4 1.7 1.1.6 1.6-.5 1.1 1.9-1.2 1.2v1.3l1.2 1.2-1.1 1.9-1.6-.5-1.1.6-.4 1.7H6.9l-.4-1.7-1.1-.6-1.6.5-1.1-1.9 1.2-1.2V7l-1.2-1.4 1.1-1.9 1.6.5 1.1-.6z"/><circle cx="8" cy="7.5" r="1.9"/></svg>`,
   x:`<svg viewBox="0 0 16 16"><path d="M4.5 4.5l7 7m0-7-7 7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`,
   check:`<svg viewBox="0 0 10 10"><path d="M2.2 5.2l1.9 1.9 3.8-4" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>`
 };
-const APP = { music:'#1db954', job:'#3b7bf6' };
+const APP = { music:'#1db954', job:'#3b7bf6', update:'#3f6df0' };
 
+/* 앱 ID나 실행 파일 경로에서 어느 프로그램인지 볼 이름. 이름의 일부만 같은 프로그램(Operation.exe, Zenith.exe)과 섞지 않는다.
+   ID는 'Chrome.UserData.Default'처럼 뒤에 프로필이 붙기도 한다. Store 앱 ID는 '패키지!App' 모양이라 뒤쪽이 아니라 패키지 이름을 본다. */
+const PACKAGES = [[/^SpotifyAB\./i, 'spotify'], [/^Microsoft\.MicrosoftEdge/i, 'msedge'], [/^Mozilla\./i, 'firefox'], [/^Microsoft\.ZuneMusic/i, 'zunemusic']];
+function programOf(id){
+  id = id || '';
+  if (id.includes('!')) return PACKAGES.find(([p]) => p.test(id))?.[1] || '';
+  return id.split(/[\\/]/).pop().replace(/\.exe$/i, '').split('.')[0].toLowerCase();
+}
+const PROGRAMS = { spotify:'Spotify', chrome:'Chrome', msedge:'Edge', firefox:'Firefox' };
+const BROWSERS = ['chrome', 'msedge', 'firefox', 'zen', 'brave', 'vivaldi', 'opera', 'whale', 'waterfox', 'librewolf', 'floorp'];
 function appName(id){
-  const s = (id || '').toLowerCase();
-  if (s.includes('spotify')) return 'Spotify';
-  if (s.includes('chrome')) return 'Chrome';
-  if (s.includes('msedge') || s.includes('edge')) return 'Edge';
-  if (s.includes('firefox')) return 'Firefox';
-  if (s.includes('zunemusic')) return tr('app.media-player');
-  // Store 앱 ID는 '패키지!App' 모양이라 뒤쪽이 아니라 패키지 이름에서 고른다
+  const program = programOf(id);
+  if (program === 'zunemusic') return tr('app.media-player');
+  if (PROGRAMS[program]) return PROGRAMS[program];
   const store = (id || '').match(/^([^!_]+)[^!]*!/);
   const tail = store ? store[1].split('.').pop() : (id || '').split('\\').pop().replace(/\.exe$/i, '');
   return tail || tr('app.unknown');
@@ -430,7 +468,8 @@ const SITES = {
   'netflix.com':'Netflix', 'disneyplus.com':'Disney+', 'primevideo.com':'Prime Video', 'tv.apple.com':'Apple TV', 'tving.com':'TVING', 'wavve.com':'Wavve',
   'crunchyroll.com':'Crunchyroll',
   'x.com':'X', 'twitter.com':'X', 'tiktok.com':'TikTok', 'dailymotion.com':'Dailymotion', 'bilibili.com':'bilibili',
-  'ebs.co.kr':'EBS'
+  'ebs.co.kr':'EBS', 'kbs.co.kr':'KBS', 'sbs.co.kr':'SBS', 'imbc.com':'MBC', 'jtbc.co.kr':'JTBC', 'ytn.co.kr':'YTN',
+  'bbc.com':'BBC', 'bbc.co.uk':'BBC', 'cnn.com':'CNN', 'espn.com':'ESPN', 'nhk.or.jp':'NHK', 'ted.com':'TED', 'archive.org':'Internet Archive'
 };
 function siteName(host){
   const parts = host.split('.');
@@ -593,6 +632,10 @@ function pillHTML(t){
     </div>
     <div class="ctl"><button data-a="prev" aria-label="${tr('prev')}">${G.prev}</button><button data-a="play"></button><button data-a="next" aria-label="${tr('next')}">${G.next}</button></div>
     <div class="bar"><i></i></div>`;
+  if (t.type === 'update') return `<div class="ico">${I.app}</div>
+    <div class="txt"><div class="t1 line"><span></span></div><div class="t2 line"><span></span></div></div>
+    <div class="ctl"></div>
+    <div class="bar"><i></i></div>`;
   return `<div class="ico">${jobIconHTML(t.app)}<span class="done-badge">${G.check}</span></div>
     <div class="txt"><div class="t1 line" dir="auto"><span></span></div><div class="t2 line" dir="auto"><span></span></div></div>
     <div class="ctl"></div>
@@ -609,6 +652,13 @@ function panelHTML(t){
       <div class="vol-controls"><button data-a="mute"></button><input type="range" min="0" max="100" step="1"></div>
     </div>
     <div class="foot"><button data-a="wake" hidden></button><span></span><button data-a="hide">${G.hide}</button><button data-a="quit"></button></div>`;
+  if (t.type === 'update') return `
+    <div class="p-app"><span class="app-ico">${I.app}</span><b class="app-name">Glance Tray</b><button data-a="notes"></button></div>
+    <div class="u-title"></div>
+    <div class="f-sub"></div>
+    <div class="f-track"><i></i></div>
+    <p class="u-how"></p>
+    <div class="f-btns"><button data-a="later">${tr('update.later')}</button><button class="prim" data-a="start"></button></div>`;
   return `
     <div class="p-app"><span class="app-ico"></span><b class="app-name"></b><span class="state"></span></div>
     <div class="f-big"><span class="num"></span><span class="unit">%</span></div>
@@ -631,8 +681,12 @@ function copyTarget(i){ return i?.token ? i.win + '/' + i.token : ''; }
 const QUIT_HINTS = { unknown:'close.unknown', confirm:'close.confirm', playing:'close.playing', nowindow:'close.no-window' };
 const TAB_HINTS = { hidden:'close.sidebar-hidden', essential:'close.essential', away:'close.away', unsure:'close.unsure', hiding:'hide.how' };
 /* 탐색기 복사는 취소 버튼이 있고, 브라우저는 다운로드 하나 때문에 통째로 끄지 않는다 */
-const canQuitJob = t => !t.key.startsWith('download:') && !t.info && !/explorer|chrome|msedge|firefox|zen|brave|vivaldi|opera|whale|waterfox|librewolf/i.test(t.app);
-const quitJobText = t => t.closing === 'wait' ? tr('close.wait') : QUIT_HINTS[t.closing] ? tr(QUIT_HINTS[t.closing]) : t.closing === 'fail' ? tr('close.failed') : tr('close.name', { app:jobName(t) });
+const canQuitJob = t => !t.key.startsWith('download:') && !t.info && !t.browser && !['explorer', ...BROWSERS].includes(programOf(t.app));
+/* 진행률을 모르는지. 얼마나 됐는지 알려 주지 않는 앱의 작업은 0으로 온다. 복사 창이 있으면 0%도 진짜다. */
+const unknownDone = t => t.done == null || (t.done === 0 && !t.info);
+// 이름이 길어 버튼에 다 들어가지 않으면 이름을 뺀다. 한글과 한자는 두 칸으로 센다.
+const closeText = app => tr([...app].reduce((n, c) => n + (c > '\u2e80' ? 2 : 1), 0) > 34 ? 'close' : 'close.name', { app });
+const quitJobText = t => t.closing === 'wait' ? tr('close.wait') : QUIT_HINTS[t.closing] ? tr(QUIT_HINTS[t.closing]) : t.closing === 'fail' ? tr('close.failed') : closeText(jobName(t));
 function jobCtlKey(t){ const i = t.info || {}; return copyTarget(i) + (i.canPause ? 'P' : '') + (i.canCancel ? 'C' : ''); }
 /* 복사 창의 제목은 Windows 언어로 온다. 끝난 뒤의 말로 바꾸되, 모르는 언어면 그대로 둔다. */
 const DONE_WORDS = { Copying:'Copied', Moving:'Moved', Deleting:'Deleted' };
@@ -649,8 +703,13 @@ function jobText(t){
   return { pct,
     t1: title,
     t2: t.finished ? tr('state.done') : t.failed ? tr('state.failed-where') : t.cancelling ? tr('state.canceling')
-      : t.done == null ? tr(t.paused ? 'state.paused' : 'state.running') : t.paused ? tr('state.paused-at', { pct }) : tl ? `${pct}%, ${tl}` : `${pct}%` };
+      : unknownDone(t) ? tr(t.paused ? 'state.paused' : 'state.running') : t.paused ? tr('state.paused-at', { pct }) : tl ? `${pct}%, ${tl}` : `${pct}%` };
 }
+
+/* 새 버전 알림 (update.rs). step: 'new' 알림 | 'getting' 받는 중(done 0~1) | 'starting' 설치 프로그램을 켬 | 'failed' */
+const updateBusy = t => t.step === 'getting' || t.step === 'starting';
+const updateText = t => ({ t1: tr(t.step === 'getting' ? 'update.getting' : t.step === 'starting' ? 'update.starting' : t.step === 'failed' ? 'update.failed' : 'update.new'),
+  t2: t.step === 'getting' ? Math.floor(t.done*100 + 1e-8) + '%' : tr('update.version', { version:t.version }) });
 
 /* 쓸 수 없는 이전·재생·다음 버튼은 흐리게 (브라우저 카드만 안다) */
 function renderButtons(m, e, force){
@@ -667,16 +726,16 @@ function renderFoot(t, e){
   const hint = reason ? tr(reason)
     : t.closing === 'open' ? tr('close.open-sidebar', { app })
     : t.closing === 'fail' ? tr(m.browser ? 'close.tab-failed' : 'close.failed')
-    : m.browser && !m.tab && m.volume && !t.nap ? tr('close.scope', { app }) : '';
+    : (m.browser && !m.tab || m.within) && m.volume && !t.nap ? tr('close.scope', { app:m.within || app }) : '';
   const nap = !t.closing && t.nap ? t.nap.text : '';
   const busy = t.closing === 'wait' || t.closing === 'open';
-  const label = busy ? tr('close.wait') : QUIT_HINTS[t.closing] || (nap && !m.browser) ? tr('close') : m.browser ? tr('close.tab') : tr('close.name', { app });
+  const label = busy ? tr('close.wait') : !m.browser && (hint || nap) ? tr('close') : m.browser ? tr('close.tab') : closeText(app);
   const key = [hint, label, app, nap].join('|');
   if (e.foot === key) return;
   e.foot = key;
   const w = q(foot,'[data-a=wake]'); w.hidden = !nap; w.title = tr('nap.off'); w.setAttribute('aria-label', nap + ', ' + w.title);
   w.innerHTML = nap && G.moon + '<b></b>' + G.x; if (nap) q(w,'b').textContent = nap;
-  q(foot,'span').textContent = hint;
+  q(foot,'span').textContent = q(foot,'span').title = hint;
   const b = q(foot,'[data-a=quit]'); b.textContent = label; b.disabled = busy;
   const h = q(foot,'[data-a=hide]'); h.hidden = !!t.closing; h.title = tr('hide.name', { app }); h.setAttribute('aria-label', h.title);
 }
@@ -797,6 +856,15 @@ function renderPill(t, e, force){
     renderButtons(m, e, force);
     return;
   }
+  if (t.type === 'update'){
+    const d = updateText(t), busy = updateBusy(t);
+    Flow.quiet(el, true);
+    Flow.text(q(el,'.t1'), d.t1, true); Flow.text(q(el,'.t2'), d.t2);
+    q(el,'.bar').hidden = !busy;
+    setBar(q(el,'.bar i'), t.done, pillBar);
+    if (force || e.busy !== busy){ e.busy = busy; q(el,'.ctl').innerHTML = busy ? '' : `<button data-a="later" aria-label="${tr('update.later')}">${G.x}</button>`; }
+    return;
+  }
   const d = jobText(t);
   Flow.quiet(el, !!(t.paused || t.finished));
   Flow.text(q(el,'.t1'), d.t1, true); Flow.text(q(el,'.t2'), d.t2);
@@ -817,6 +885,8 @@ function renderPill(t, e, force){
   }
 }
 const leftTime = t => t.m.duration > 0 ? '-' + fmtTime(t.m.duration - t.t) : '';
+/* 위치에 지금 시각(1970년부터 센 초)을 적는 생방송이 있다. 흐른 시간이 아니므로 보여 주지 않는다. */
+const pastTime = t => t.m.duration > 0 || t.t < 1e6 ? fmtTime(t.t) : '';
 function renderPanel(t, e, force){
   const el = e.el;
   if (t.type === 'music'){
@@ -847,16 +917,30 @@ function renderPanel(t, e, force){
     e.track = m.key;
     q(el,'.s-track').classList.toggle('seekable', !!m.canSeek);
     setBar(q(el,'.s-track i'), m.duration > 0 ? t.t / m.duration : 0, PANEL_BAR);
-    setText(q(el,'.cur'), fmtTime(t.t));
+    setText(q(el,'.cur'), pastTime(t));
     setText(q(el,'.len'), leftTime(t));
     return;
+  }
+  if (t.type === 'update'){
+    const d = updateText(t), busy = updateBusy(t), failed = t.step === 'failed';
+    setText(q(el,'.u-title'), d.t1);
+    setText(q(el,'.f-sub'), d.t2);
+    q(el,'.f-track').hidden = !busy;
+    setBar(q(el,'.f-track i'), t.done, PANEL_BAR);
+    if (!force && e.step === t.step) return false;
+    e.step = t.step;
+    setText(q(el,'.u-how'), tr(failed ? 'update.failed-how' : 'update.how'));
+    setText(q(el,'[data-a=start]'), tr(failed ? 'update.again' : 'update.start'));
+    setText(q(el,'[data-a=notes]'), tr(failed ? 'update.page' : 'update.notes'));
+    for (const s of ['.u-how', '.f-btns', '[data-a=notes]']) q(el, s).hidden = busy;
+    return true;
   }
   const d = jobText(t);
   const iconKey = t.app + '|' + (ASSETS.icons[t.app] ? 1 : 0);
   if (force || e.icon !== iconKey){ e.icon = iconKey; q(el,'.app-ico').innerHTML = jobIconHTML(t.app, 16); }
   q(el,'.app-name').textContent = jobName(t);
-  q(el,'.num').textContent = t.done == null ? '—' : d.pct;
-  q(el,'.unit').hidden = t.done == null;
+  q(el,'.num').textContent = unknownDone(t) ? '—' : d.pct;
+  q(el,'.unit').hidden = unknownDone(t);
   q(el,'.state').textContent = tr(t.finished ? 'state.done' : t.failed ? 'state.failed' : t.cancelling ? 'state.canceling' : t.paused ? 'state.paused' : 'state.running');
   el.classList.toggle('paused', !!t.paused);
   const info = t.info || {};
@@ -1033,8 +1117,8 @@ const Panel = (() => {
   const redraw = () => { for (const t of P.tasks){ const e = els.get(t.id); if (e) renderPanel(t, e, true); } };
   /* 언어가 바뀌면 처음부터 다시 그린다 */
   function relang(){
-    for (const t of P.tasks){ const e = els.get(t.id); if (!e) continue; e.el.innerHTML = panelHTML(t); els.set(t.id, { el:e.el }); }
-    redraw(); if (P.open) size();
+    for (const t of P.tasks){ const e = els.get(t.id); if (!e) continue; Flow.run(e.el, false); e.el.innerHTML = panelHTML(t); els.set(t.id, { el:e.el }); }
+    redraw(); flow(); if (P.open) size();
   }
   return { sync, open, move, close, drop, redraw, relang, get isOpen(){ return P.open; } };
 })();
@@ -1042,7 +1126,9 @@ const Panel = (() => {
 /* ---------- 목록: 떠 있는 상태창을 한꺼번에 위로 펼친다 ---------- */
 const List = (() => {
   if (!HAS_PANEL) return null;
-  const box = $('#list');
+  const box = $('#list'), gear = $('#gear');
+  gear.innerHTML = G.gear;
+  gear.addEventListener('click', () => toMaster({ a:'menu' }));
   const cards = new Map();     // 작업 id → { el, t }
   const L = { open:false, below:false };
   let closing = null;
@@ -1078,7 +1164,8 @@ const List = (() => {
       if (old === undefined) pop(c.el, [{ opacity:0, transform:'scale(.94)' }, { opacity:1, transform:'none' }], SP_SIZE);
       else if (Math.abs(old - now) > .5) pop(c.el, [{ transform:`translateY(${old - now}px)` }, { transform:'none' }], SP_SIZE);
     }
-    rects();
+    const was = gear.offsetTop; rects();
+    if (was !== gear.offsetTop) pop(gear, [{ transform:`translateY(${was - gear.offsetTop}px)` }, { transform:'none' }], SP_SIZE);
   }
   /* at: { x: 상태창 왼쪽 끝, w: 상태창의 폭, room: 위로(below면 아래로) 쓸 수 있는 높이, below: 상태창 아래로 여는지 } */
   function lay(at){
@@ -1086,7 +1173,7 @@ const List = (() => {
     box.classList.toggle('below', L.below);
     // 카드는 늘 온전한 크기라, 상태창이 좁아져 있으면 가운데를 맞춘다
     box.style.left = Math.max(0, Math.min(innerWidth - 280, at.x + ((at.w ?? 280) - 280)/2)) + 'px'; box.style.bottom = L.below ? 'auto' : (at.bottom || 0) + 'px';
-    box.style.maxHeight = Math.min(at.room, innerHeight) - 22 + 'px';
+    box.style.maxHeight = Math.min(at.room, innerHeight) - 22 - 20 + 'px';     // 위아래 여백과, 설정 버튼이 들어갈 자리
   }
   const toPill = () => { box.scrollTop = L.below ? 0 : box.scrollHeight; };     // 상태창에 가까운 쪽 끝으로
   /* 상태창에서 가까운 카드부터 */
@@ -1095,7 +1182,7 @@ const List = (() => {
     Panel.drop();
     L.open = true;
     clearTimeout(closing);
-    box.hidden = false;
+    box.hidden = gear.hidden = false; gear.title = tr('settings');
     lay(at); toPill();
     const on = q(box,'.on'); if (on) on.scrollIntoView({ block:'nearest' });
     edges();
@@ -1107,6 +1194,8 @@ const List = (() => {
       pop(el, [{ transform:`translateY(${side*Math.min((i + 1)*46, 138)}px) scale(.95)` }, { transform:'none' }], { ...SP_LIST, delay });
       pop(el, [{ opacity:0 }, { opacity:1 }], { duration:130, delay, easing:'linear' });
     });
+    gear.getAnimations().forEach(a => a.cancel());
+    pop(gear, [{ opacity:0 }, { opacity:1 }], { duration:160, delay:all.length*gap + 60, easing:'linear' });
     rects();
   }
   function close(){
@@ -1115,12 +1204,15 @@ const List = (() => {
     const all = nearest().reverse(), gap = Math.min(12, 70 / all.length);
     all.forEach((el, i) => pop(el, [{ opacity:1, transform:'none' }, { opacity:0, transform:`translateY(${L.below ? -34 : 34}px) scale(.96)` }],
       { duration:150, delay:i*gap, easing:'cubic-bezier(.4,0,1,1)', fill:'both' }));
+    pop(gear, [{ opacity:1 }, { opacity:0 }], { duration:90, easing:'linear', fill:'both' });
     closing = setTimeout(() => { drop(); hideWindow(); }, reduce ? 1 : 150 + gap*all.length);
   }
-  function drop(){ L.open = false; flow(); clearTimeout(closing); box.hidden = true; box.getAnimations({ subtree:true }).forEach(a => a.cancel()); }
+  function drop(){ L.open = false; flow(); clearTimeout(closing); box.hidden = gear.hidden = true; gear.getAnimations().forEach(a => a.cancel()); box.getAnimations({ subtree:true }).forEach(a => a.cancel()); }
   function rects(){
     if (!L.open) return;
-    const r = box.getBoundingClientRect(); pushRects([[r.left + 14, r.top + (L.below ? 0 : 14), r.width - 28, r.height - 14]]);
+    const r = box.getBoundingClientRect(), x = r.right - 14 - 26, y = L.below ? r.bottom - 8 : r.top - 18;   // 끝 카드에서 6px 떨어진 자리
+    gear.style.left = x + 'px'; gear.style.top = y + 'px';
+    pushRects([[r.left + 14, r.top + (L.below ? 0 : 14), r.width - 28, r.height - 14], [x, y, 26, 26]]);
   }
   /* 상태창을 끌어 옮기는 동안: 펼친 채로 따라간다 */
   function move(at){
@@ -1169,8 +1261,8 @@ const List = (() => {
 
   const redraw = () => { for (const c of cards.values()) renderPill(c.t, c, true); };
   function relang(){
-    for (const [id, c] of cards){ c.el.innerHTML = `<div class="layer">${pillHTML(c.t)}</div>`; cards.set(id, { el:c.el, t:c.t }); }
-    redraw();
+    for (const [id, c] of cards){ Flow.run(c.el, false); c.el.innerHTML = `<div class="layer">${pillHTML(c.t)}</div>`; cards.set(id, { el:c.el, t:c.t }); }
+    redraw(); flow();
   }
   return { sync, open, move, close, drop, redraw, relang, get isOpen(){ return L.open; } };
 })();
@@ -1216,11 +1308,12 @@ const Master = (() => {
   function view(t){
     if (t.type === 'music') return { id:t.id, type:t.type, m:t.m, t:t.t, unseen:!!t.unseen, volumeFailed:!!t.volumeFailed,
       peek:Math.max(0, (t.peekUntil || 0) - performance.now()), hideHint:!!t.hideHint, closing:t.closing, nap:nap() };
-    const { id, type, items, total, done, speed, paused, finished, unseen, app, name, info, cancelling } = t;
-    return { id, type, key:t.key, items, total, done, speed, paused, finished, unseen:!!unseen, app, name, info, cancelling:!!cancelling, failed:!!t.failed, closing:t.closing };
+    if (t.type === 'update') return { id:t.id, type:t.type, version:t.version, step:t.step, done:t.done, unseen:!!t.unseen };
+    const { id, type, items, total, done, speed, paused, finished, unseen, app, browser, name, info, cancelling } = t;
+    return { id, type, key:t.key, items, total, done, speed, paused, finished, unseen:!!unseen, app, browser, name, info, cancelling:!!cancelling, failed:!!t.failed, closing:t.closing };
   }
   /* 재생 위치는 계속 조금씩 바뀐다. 시간 글자나 막대가 달라질 때만 패널로 보낸다. */
-  const looks = t => t.type === 'music' ? { ...t, t:[fmtTime(t.t), leftTime(t), Math.round(t.t / t.m.duration * PANEL_BAR * devicePixelRatio)], m:{ ...t.m, position:0, updated:0 } } : t;
+  const looks = t => t.type === 'music' ? { ...t, t:[pastTime(t), leftTime(t), Math.round(t.t / t.m.duration * PANEL_BAR * devicePixelRatio)], m:{ ...t.m, position:0, updated:0 } } : t;
   let lastSync = '';
   function syncPanel(extra){
     if (!S.open){ lastSync = ''; return; }
@@ -1244,17 +1337,18 @@ const Master = (() => {
   const idxOf = id => tasks.findIndex(t => t.id === id);
   function goTo(i){
     if (i < 0 || i >= tasks.length || i === S.target) return;
-    S.target = i; if (tasks[i].unseen) tasks[i].unseen = false;
+    S.target = i;
     onTarget();
   }
   function step(dir){
     if (!tasks.length) return;
-    cancelAuto();
+    cancelAuto(); started = null;
     const next = S.target + dir;
     if (next < 0 || next >= tasks.length){ S.vel += dir * (reduce ? 0 : 2.6); roll(); return; }
     goTo(next);
   }
-  function onTarget(){ renderDots(); syncPanel(); }
+  /* 앞 카드가 사라져 저절로 보이게 된 카드도 본 것이다 */
+  function onTarget(){ if (curTask()?.unseen) curTask().unseen = false; renderDots(); syncPanel(); }
   function renderDots(){
     const multi = tasks.length > 1;
     pill.classList.toggle('multi', multi);
@@ -1305,6 +1399,11 @@ const Master = (() => {
     else step(dir);
   }, { passive:false });
 
+  /* 마우스가 상태창에 있거나 패널을 보는 중인지. 그동안에는 카드를 바꾸지 않는다: 누르려던 버튼이 다른 카드의 버튼(복사 취소 등)으로 바뀐다.
+     바탕화면에서는 패널을 늘 열어 둘 수 있으므로, 마우스가 패널 위에 있을 때만 본다. */
+  const looking = () => S.hover || (!!S.open && (S.place === 'tray' || S.over));
+  /* 보던 카드는 두고 알리기만 한다: 테두리가 한 번 반짝이고, 볼 때까지 그 카드의 표시가 파랗다 (목록에는 다 보이므로 표시하지 않는다) */
+  function notice(t){ t.unseen = S.open !== 'list'; flashArrive(); }
   function addTask(t, quiet){
     const prev = curTask();
     if (t.type === 'music'){ tasks.unshift(t); if (prev){ S.target++; S.pos++; } } else tasks.push(t);
@@ -1312,26 +1411,52 @@ const Master = (() => {
     if (pill.classList.contains('idle')) S.pos = S.target + .87;   // 안내가 내려간 자리로 위에서 굴러 내려온다
     const i = idxOf(t.id);
     if (quiet || !prev){ /* 첫 작업이거나 조용히 넣을 때는 보던 화면을 바꾸지 않는다 */ }
-    else if (S.mode === 'B'){ t.unseen = true; flashArrive(); }
+    else if (S.mode === 'B' || looking()) notice(t);
     else {
       S.target = i;
       const toId = S.auto?.toId ?? prev.id;   // 잇달아 와도 처음에 보던 것으로 돌아간다
-      S.auto = S.mode === 'C' ? { toId, at: performance.now() + S.returnMs } : { toId, untilDone: t.id };
+      // 새 버전 알림은 끝날 때가 없으니 A에서도 잠깐만 보여 준다
+      S.auto = S.mode === 'C' || t.type === 'update' ? { toId, at: performance.now() + S.returnMs } : { toId, untilDone: t.id };
       flashArrive();
     }
+    // 새 버전 알림만 떠 있다가 음악이 나오면 음악을 보여 준다
+    if (t.type === 'music' && prev?.type === 'update' && !updateBusy(prev) && !S.open && !S.hover) S.target = i;
     onTarget(); refreshEmpty();
   }
   function cancelAuto(){ S.auto = null; }
+  /* 새로 재생한 음악을 따라간다. 멈춘 카드(또는 새 버전 알림)를 보고 있을 때만이고, 보는 중이면 다 본 뒤에(tickProgress) 넘어간다.
+     started: 막 재생을 시작한 카드의 id. 그사이 다른 카드를 직접 고르면 잊는다. */
+  let started = null, followAt = 0;
+  const lastPlay = new Map();                  // 앱(확장이 알려 준 탭은 탭) → 재생 중인 것을 마지막으로 본 때
+  /* 재생 소식을 받을 때마다 부른다. 곡과 곡 사이에 잠깐 멈추거나 세션이 바뀐 것은 새로 재생한 것이 아니다. */
+  function noteStart(t, was){
+    if (!t.m.playing) return;
+    const key = volumeKey(t.m), now = performance.now(), last = lastPlay.get(key);
+    lastPlay.set(key, now);
+    if (!was && (last === undefined || now - last > 3000)) started = t.id;
+  }
+  function follow(){
+    const i = idxOf(started);
+    if (i >= 0 && (looking() || performance.now() < followAt)) return;
+    started = null;
+    if (i < 0 || S.mode === 'B' || !tasks[i].m.playing) return;
+    const seen = S.auto ? tasks[idxOf(S.auto.toId)] : curTask();     // 새 작업을 잠깐 보여 주는 중이면 돌아갈 카드를 바꾼다
+    if (seen === tasks[i] || !(seen?.type === 'music' ? !seen.m.playing : seen?.type === 'update' && !updateBusy(seen))) return;
+    if (S.auto) S.auto.toId = tasks[i].id; else goTo(i);
+  }
   function flashArrive(){ pill.classList.remove('arrive'); void pill.offsetWidth; pill.classList.add('arrive'); }
   function finish(t){
     t.finished = true; t.done = t.total;
+    if (t !== curTask()){ notice(t); renderDots(); }
     if (S.auto && S.auto.untilDone === t.id){
-      const toId = S.auto.toId;
-      setTimeout(() => {
-        if (S.auto && S.auto.untilDone === t.id){ S.auto = null; const to = idxOf(toId); if (to >= 0) goTo(to); }
-        t.autoRemove = setTimeout(() => removeTask(t.id), 900);
-      }, 1600);
-    } else t.autoRemove = setTimeout(() => removeTask(t.id), 6000);
+      S.auto = { toId: S.auto.toId, at: performance.now() + 1600 };
+      expire(t, 2500);
+    } else expire(t, 6000);
+    wake();
+  }
+  /* 끝난 카드를 ms 뒤에 치운다. 보고 있으면 다 볼 때까지 기다린다: 닫기를 누르려는 순간에 뒤의 카드로 바뀌면 그 카드의 버튼이 눌린다. */
+  function expire(t, ms){
+    t.autoRemove = setTimeout(() => (t === curTask() || S.open === 'list') && looking() ? expire(t, 900) : removeTask(t.id), ms);
   }
   function removeTask(id){
     const i = idxOf(id); if (i < 0) return;
@@ -1462,6 +1587,7 @@ const Master = (() => {
     }
     // 그림은 바뀔 때만 오므로 숨긴 앱의 것도 갖고 있는다
     for (const id of [...artSeq.keys()]) if (!all.has(id)){ artSeq.delete(id); delete ASSETS.arts[id]; }
+    if (started) follow();
     sayIdle();
     wake();
   }
@@ -1488,15 +1614,16 @@ const Master = (() => {
     // 재생/일시정지를 누른 직후에는 앱이 아직 반영하지 못한 옛 상태가 올 수 있어 잠깐 무시한다
     if (music && music.pendingPlay){
       const pp = music.pendingPlay;
-      if (m.playing === pp.value || performance.now() > pp.until) music.pendingPlay = null;
-      else m = { ...m, playing: pp.value, position: music.t };
+      if ((m.playing === pp.value && !pp.skip) || performance.now() > pp.until) music.pendingPlay = null;
+      else if (m.playing !== pp.value) m = { ...m, playing: pp.value, position: m.key === music.m.key ? music.t : m.position };
     }
-    if (!music){ music = { id:'t'+(uid++), type:'music', m, t:m.position }; musics.set(m.id, music); addTask(music, true); return; }
+    if (!music){ music = { id:'t'+(uid++), type:'music', m, t:m.position }; musics.set(m.id, music); addTask(music, true); noteStart(music); return; }
+    const was = music.m.playing;
     const changed = music.m.key !== m.key;
     // 멈춰 있으면 앱이 위치를 새로 알렸을 때만 따른다. 드물게 알리는 앱은 멈춘 뒤에도 한참 전 위치를 준다.
     const seeking = music.seek, told = m.updated !== music.m.updated;
     if (!holdSeek(music, m) && (changed || (m.playing ? Math.abs(music.t - m.position) > .8 : told || seeking))) music.t = m.position;
-    music.m = m;
+    music.m = m; noteStart(music, was);
     if (changed && !reduce){
       const e = els.get(music.id);
       if (e) q(e.el,'.txt').animate([{ opacity:0, transform:'translateX(10px)' }, { opacity:1, transform:'none' }], { duration:320, easing:'cubic-bezier(.2,.8,.2,1)' });
@@ -1548,7 +1675,7 @@ const Master = (() => {
     for (const j of list){
       let t = jobs.get(j.key);
       if (!t){
-        t = { id:'t'+(uid++), type:'job', key:j.key, app:j.app, name:j.name, info:j.info || null, total:1, done:j.value, paused:!!(j.info && j.info.paused), finished:false };
+        t = { id:'t'+(uid++), type:'job', key:j.key, app:j.app, browser:!!j.browser, name:j.name, info:j.info || null, total:1, done:j.value, paused:!!(j.info && j.info.paused), finished:false };
         jobs.set(j.key, t); addTask(t); continue;
       }
       if (copyTarget(t.info) !== copyTarget(j.info)){
@@ -1566,6 +1693,15 @@ const Master = (() => {
       } else if (performance.now() >= t.pendingPause.until && !t.cancelling) copyFailed(t);
       const e = els.get(t.id); if (e) renderPill(t, e);
     }
+  }
+  /* ---------- 새 버전 알림 ---------- */
+  let update = null;
+  function onUpdate(u){
+    if (!u){ if (update) removeTask(update.id); update = null; return; }
+    if (!update){ update = { id:'t'+(uid++), type:'update', ...u }; addTask(update); return; }
+    Object.assign(update, u);
+    renderPill(update, els.get(update.id));
+    syncPanel();
   }
   /* 사이트 아이콘. 먼저 온 멀쩡한 것을 계속 쓰고, 못 쓰는 것이면 브라우저에 저장된 다른 아이콘을 찾는다.
      그것도 없으면 mediaIcon()이 브라우저 아이콘이나 음표를 보여 준다. */
@@ -1624,7 +1760,8 @@ const Master = (() => {
       url = c.toDataURL('image/png');
     }
     const icon = await checkImage(await trimIcon(url));
-    if (icon) ASSETS.icons[p.app] = icon.url; else delete ASSETS.icons[p.app];
+    if (!icon) return;                           // 못 찾았으면 앱이 조금 뒤에 다시 찾아본다. 전에 찾은 것이 있으면 그대로 둔다.
+    ASSETS.icons[p.app] = icon.url;
     for (const t of [...musics.values(), ...jobs.values()]){ const e = els.get(t.id); if (e) renderPill(t, e); }
     sendAssets(); syncPanel(); checkLogos();
   }
@@ -1635,9 +1772,8 @@ const Master = (() => {
     const now = performance.now(), passed = (now - ticked)/1000;
     ticked = now;
     if (!tasks.length) return;
-    // 바탕화면에서는 패널을 늘 열어 둘 수 있으므로, 마우스가 패널 위에 있을 때만 기다린다
-    const reading = S.hover || (S.open && (S.place === 'tray' || S.over));
-    if (S.auto && S.auto.at && !reading && performance.now() >= S.auto.at){ const to = idxOf(S.auto.toId); S.auto = null; if (to >= 0) goTo(to); }
+    if (started) follow();
+    if (S.auto && S.auto.at && !looking() && performance.now() >= S.auto.at){ const to = idxOf(S.auto.toId); S.auto = null; if (to >= 0) goTo(to); }
     for (const t of tasks){
       if (t.type === 'music'){
         if (t.volumeFailed && performance.now() >= t.peekUntil) t.volumeFailed = false;
@@ -1694,9 +1830,10 @@ const Master = (() => {
   }
   function act(msg){
     if (msg.a === 'close'){ closePanel(); return; }
+    if (msg.a === 'menu'){ invoke('show_menu'); return; }
     const t = tasks.find(x => x.id === msg.id); if (!t) return;
     const a = msg.a;
-    if (a === 'goto'){ cancelAuto(); goTo(idxOf(t.id)); closePanel(); return; }
+    if (a === 'goto'){ cancelAuto(); started = null; goTo(idxOf(t.id)); closePanel(); return; }
     if (a === 'quit'){ quit(t); return; }
     if (a === 'hide'){ hide(t); return; }
     if (a === 'wake'){ setNap(null); invoke('sleep_cmd', { minutes:0 }); return; }
@@ -1707,9 +1844,18 @@ const Master = (() => {
       } else if (a === 'play'){
         t.m = { ...t.m, playing: !t.m.playing };
         t.pendingPlay = { value: t.m.playing, until: performance.now() + 2000 };
+        if (t.m.playing) started = t.id;           // 목록에서 다른 카드를 재생했으면 목록을 닫은 뒤 그 카드를 보여 준다
         invoke('media_cmd', { id:t.m.id, action:'toggle' }); if (PREVIEW) Preview.toggle();
-      } else if (a === 'next' || a === 'prev'){ invoke('media_cmd', { id:t.m.id, action:a }); if (PREVIEW) Preview.skip(a === 'next' ? 1 : -1); }
+      } else if (a === 'next' || a === 'prev'){
+        // 다음 곡을 준비하는 동안 재생기가 잠깐 멈춘다. 그때 버튼이 깜박이지 않게 그동안은 재생 중으로 본다.
+        if (t.m.playing) t.pendingPlay = { value:true, skip:true, until: performance.now() + 2000 };
+        invoke('media_cmd', { id:t.m.id, action:a }); if (PREVIEW) Preview.skip(a === 'next' ? 1 : -1);
+      }
       else if (a === 'seek') seek(t, msg.step, msg.frac);
+    } else if (t.type === 'update'){
+      if (updateBusy(t) || !['start', 'later', 'notes'].includes(a)) return;
+      if (a === 'start') Object.assign(t, { step:'getting', done:0 });   // 앱의 답을 기다리는 동안 또 누르지 않게
+      invoke('update_cmd', { action:a });
     } else {
       const info = t.info || {};
       if (a === 'dismiss'){ removeTask(t.id); return; }
@@ -1761,9 +1907,10 @@ const Master = (() => {
     if (!tasks.length){ if (embedded()) invoke('panel_show', { open:false }); return; }
     S.open ? closePanel() : openPanel();
   });
-  // 오른쪽 클릭: 떠 있는 상태창을 목록으로 펼친다
+  // 오른쪽 클릭: 떠 있는 상태창을 목록으로 펼친다. 펼칠 것이 없으면 설정 메뉴를 바로 연다 (목록에서는 구석의 톱니바퀴).
   pill.addEventListener('contextmenu', ev => {
     if (ev.isTrusted && embedded()) return;
+    if (!tasks.length){ invoke('show_menu'); return; }
     if (S.open === 'list') closePanel(); else { closePanel(); openPanel('list'); }
   });
   pill.addEventListener('pointerenter', () => setHover(true));
@@ -1796,7 +1943,7 @@ const Master = (() => {
     wake();
   }
   /* 마우스가 떠나거나 패널이 닫힌 뒤에도 조금 더 보여 주고 돌아간다 */
-  function keepAuto(){ if (S.auto && S.auto.at) S.auto.at = Math.max(S.auto.at, performance.now() + 900); }
+  function keepAuto(){ followAt = performance.now() + 900; if (S.auto && S.auto.at) S.auto.at = Math.max(S.auto.at, followAt); }
   listen('panel-hover', over => { S.over = over; if (!over) keepAuto(); });
   function openPanel(view = 'panel'){
     if (!tasks.length || S.open) return;
@@ -1805,7 +1952,7 @@ const Master = (() => {
     syncPanel(); wake();
     const r = pill.getBoundingClientRect();
     // 필요한 높이: 바탕화면에서 위아래 중 어느 쪽으로 열지 앱이 고른다 (목록은 카드 수만큼, 자세히 보기는 가장 클 때)
-    const need = view === 'list' ? Math.min(560, tasks.length*46 + 16) : 380;
+    const need = view === 'list' ? Math.min(560, tasks.length*46 + 16 + 32) : 380;
     if (!Panel){ sendAssets(); invoke('panel_show', { open:true, view, need }); }
     else if (view === 'list') List.open({ x:r.left, room:r.top, bottom:innerHeight - r.top });
     else Panel.open(r);
@@ -1818,7 +1965,9 @@ const Master = (() => {
   }
   /* 바탕화면에서는 패널을 늘 열어 두고 쓸 수 있게, 바깥을 눌러도 닫지 않는다 */
   function outsideClick(){ if (S.place === 'tray') closePanel(); }
-  if (Panel) document.addEventListener('pointerdown', ev => { if (S.open && !ev.target.closest('#panel,#list,#pill')) outsideClick(); });
+  // 목록에서 연 설정 메뉴가 닫혔다
+  listen('menu-closed', () => { if (S.open === 'list') outsideClick(); });
+  if (Panel) document.addEventListener('pointerdown', ev => { if (S.open && !ev.target.closest('#panel,#list,#gear,#pill')) outsideClick(); });
   document.addEventListener('keydown', ev => { if (ev.key === 'Escape') closePanel(); });
 
   /* 작업 표시줄 위가 아니라 화면에 떠 있으면 뒤가 비치지 않게 그린다. away: 작업 표시줄에 자리가 없어 그 옆에 띄웠는지 */
@@ -1874,9 +2023,13 @@ const Master = (() => {
   /* ---------- 설정 (알림 영역 메뉴) ---------- */
   function applySettings(s){
     if (!s) return;
-    if (setLang(s.ui)) for (const t of tasks){
-      const e = { el:els.get(t.id).el };
-      e.el.innerHTML = pillHTML(t); els.set(t.id, e); renderPill(t, e, true);
+    if (setLang(s.ui)){
+      for (const t of tasks){
+        const e = { el:els.get(t.id).el };
+        Flow.run(e.el, false);                   // 글자가 든 줄을 새로 만드므로, 흐르던 것도 처음부터
+        e.el.innerHTML = pillHTML(t); els.set(t.id, e); renderPill(t, e, true);
+      }
+      flow();
     }
     sayIdle();
     S.mode = s.mode || 'C';
@@ -1895,6 +2048,7 @@ const Master = (() => {
   listen('media-icon', onIcon);
   listen('site-icon', onSite);
   listen('jobs', onJobs);
+  listen('update', onUpdate);
   listen('outside-click', outsideClick);
   listen('ui-action', act);
   listen('ui-hello', () => { lastSync = ''; sendAssets(); syncPanel(); });

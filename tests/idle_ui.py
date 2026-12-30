@@ -168,6 +168,8 @@ def test_inputs_in_tray(browser):
         for x in (20, 120, 240):
             w.input(kind, x)
             assert not opened(w), (kind, x)
+    # 오른쪽 클릭은 설정 메뉴를 바로 연다. 메뉴는 앱(desk.rs)이 띄운다.
+    assert len(w.calls("show_menu")) == 3
     # 누르면 작업 표시줄이 활성 창이 된다. 쓰던 창으로 돌려놓지 않으면 자동 숨김이 멈춘 채로 남는다.
     w.pill.evaluate("calls.length = 0")
     w.input("click")
@@ -197,6 +199,7 @@ def test_inputs_on_desk(browser):
             assert not opened(w), x
         w.wait_idle()
         assert not w.calls("panel_show") and not w.calls("volume_cmd") and not w.calls("pill_drag")
+        assert len(w.calls("show_menu")) == 3
         # 안내를 잡고도 끌어서 옮긴다
         drag(w.pill, (120, 20), (127, 21), (160, 30))
         w.pill.mouse.up()

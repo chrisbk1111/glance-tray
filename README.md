@@ -22,6 +22,8 @@ A small widget for the Windows taskbar. It shows what's playing and how your fil
 2. The app isn't signed yet, so you may see **"Windows protected your PC"**. Check that the file's SHA-256 matches the one in the release notes, then choose "More info" > "Run anyway". You can get the value in PowerShell with `Get-FileHash filename`.
 3. Click "Finish" and the app starts. The widget appears to the left of the system tray (the icons next to the clock). Later, open **Glance Tray** from the Start menu.
 
+**Updates:** When a new version is out, a card appears in the widget. Click **Update** and the app downloads the installer from GitHub, checks it, installs it and starts again. Nothing is downloaded or installed until you click. Versions up to 0.2.0-beta.19 don't have this, so update those once by hand.
+
 If it's already installed, the installer updates it right away without asking and keeps your settings. If you have Taskbar Status (its old name), your settings are moved over and the old app is removed. The installer closes any copy that's running, so there's only ever one widget.
 
 The app draws its interface with Microsoft WebView2. If it's missing or too old, the installer gets it from Microsoft. Windows 11 usually has it already.
@@ -37,11 +39,11 @@ The app draws its interface with Microsoft WebView2. If it's missing or too old,
 | Hide an app's cards | Click the crossed-out eye at the bottom of the panel. Bring it back from "Hidden apps" in the menu |
 | Set a sleep timer | Choose 15 minutes to 2 hours under "Sleep timer" in the menu. Click the time left in the panel to turn it off |
 | Move it | Set Position to "On screen" or "Desktop widget" in the menu, then drag it |
-| Change settings or quit | Right-click the icon in the system tray |
+| Change settings or quit | Right-click the icon in the system tray, or right-click the widget and click the gear. When nothing is playing, right-clicking the widget opens the menu directly |
 
 Hiding an app's cards doesn't affect what it plays. When the **sleep timer** runs out, it pauses whatever is playing, once. It leaves hidden apps alone, and it's gone if you restart the widget.
 
-The menu also lets you choose what happens when a new task starts, whether the widget stays when nothing is playing, whether it starts with Windows, the language, and whether to keep a troubleshooting log. The language follows Windows by default: Korean on Korean Windows, English everywhere else.
+The menu also lets you choose what happens when a new task starts, whether the widget stays when nothing is playing, whether it starts with Windows, whether it tells you about new versions, the language, and whether to keep a troubleshooting log. The language follows Windows by default: Korean on Korean Windows, English everywhere else.
 
 The panel's **Close** button closes that tab or window the normal way, so check for unsaved work first. **Cancel** on a file copy may take effect without asking, and files that were already copied may stay.
 
@@ -49,14 +51,15 @@ The panel's **Close** button closes that tab or window the normal way, so check 
 The app works without it, but then the volume applies to every tab in that browser. Choose **Connect a browser extension…** in the menu to see the browsers on your PC. Pick one and click **Install the extension**. The window also shows whether that browser is connected.
 
 - Tested with Chrome, Edge, Firefox and Zen. Brave, Vivaldi, Opera, Whale, Arc and others are supported in code but haven't been tested.
-- Chrome, Edge and other Chromium browsers install it from the [Chrome Web Store](https://chromewebstore.google.com/detail/ffkblppohckobpbckhmldkmknifgalgk). If that page doesn't open, it is still being reviewed. Until then the same window shows how to load the extension by hand.
+- Chrome, Edge and other Chromium browsers install it from the [Chrome Web Store](https://chromewebstore.google.com/detail/ffkblppohckobpbckhmldkmknifgalgk). If that page doesn't open, the same window shows how to load the extension by hand.
 - Firefox and Zen install a copy signed by Mozilla that comes with the app.
 - It asks for access to all sites so it can find the tabs that are playing sound. In Chrome, Edge and other Chromium browsers it sends nothing to the app until you agree on the page that opens after installing.
 
 ## Privacy
 The full text is in the [privacy policy](PRIVACY.md).
 
-- There is no server, account, analytics or automatic update. Nothing about what you play or how you use the app is sent to the developer or anyone else. What the extension finds is only passed to the app on this PC.
+- There is no server, account or analytics. Nothing about what you play or how you use the app is sent to the developer or anyone else. What the extension finds is only passed to the app on this PC.
+- Once a day, and shortly after it starts, the app asks GitHub for the list of releases to see if there's a new version. GitHub sees your IP address, as with any download, but the app sends nothing about you, your PC or the version you have. To stop this, turn off **Tell me about new versions** in the menu.
 - The extension downloads album art and site icons from the addresses the pages give, so they can be shown. The websites that host those pictures see a normal picture request, without cookies.
 - The interface is drawn with Microsoft's WebView2. This app doesn't control what WebView2 itself exchanges with Microsoft.
 - To find site names and icons, the app reads the browser's address bar, tab names, history and icon files on this PC. It never changes, stores or sends them.

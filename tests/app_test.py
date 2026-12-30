@@ -1,11 +1,12 @@
 """앱을 진짜로 켜 보는 시험. 켜 둔 상태창과 겹치지 않게 이름이 다른 시험용 사본을 만들어, 화면에 보이지 않는 데스크톱에서
 가짜 작업 표시줄에 붙인다. 소리를 내거나 마우스·키보드를 움직이지 않는다. 시험하는 것:
-붙는 자리, 앱 버튼과 다른 프로그램이 띄운 것 피하기, 두 번 켜기, 예전 이름의 앱 이어받기, 정보 창, 탐색기 재시작, 작업 표시줄 크기와 자리 바뀜, 망가진 설정 파일, 메뉴 설정, 진짜 미디어 재생기, 확장 연결, 문제 기록.
+붙는 자리, 앱 버튼과 다른 프로그램이 띄운 것 피하기, 두 번 켜기, 예전 이름의 앱 이어받기, 정보 창, 새 버전 알림, 탐색기 재시작, 작업 표시줄 크기와 자리 바뀜, 망가진 설정 파일, 메뉴 설정, 진짜 미디어 재생기, 확장 연결, 문제 기록.
 
     python tests/app_test.py [시험 이름...]     처음에는 빌드하느라 몇 분 걸린다
 """
 import ctypes as C, ctypes.wintypes as W
-import base64, json, os, queue, shutil, socket, struct, subprocess, sys, tempfile, threading, time, traceback, urllib.request, winreg
+import base64, hashlib, json, os, queue, shutil, socket, struct, subprocess, sys, tempfile, threading, time, traceback, urllib.request, winreg
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from _browser import RUN, Error, Socket
 from _cargo import cargo
@@ -88,6 +89,8 @@ def build():
     # 진짜 색 설정 대신 시험용 자리를 읽고, 구형 작업 표시줄에서는 Windows 10인 것처럼 돈다
     change("src/theme.rs", r'r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"', f'r"{THEME}"')
     change("src/taskprog.rs", "let win10 = windows_10();", 'let win10 = windows_10() || std::env::var_os("GTPROBE_WIN10").is_some();')
+    # 보이지 않는 데스크톱에는 마우스가 없다
+    change("src/desk.rs", "(crate::menu_now(app), cursor())", "(crate::menu_now(app), Some(POINT { x: 300, y: 600 }))")
     change("src/desk.rs", "fn fullscreen_app_running() -> bool {", "fn fullscreen_app_running() -> bool {\n    if true { return false }")
     # 재생 중인 진짜 미디어는 보지도 멈추지도 않는다. 시험용 재생기만 본다.
     change("src/media.rs", "        .filter_map(|i| list.GetAt(i).ok())\n        .map(|s| (s.SourceAppUserModelId().map(|h| h.to_string()).unwrap_or_default(), s))\n",
@@ -97,6 +100,11 @@ def build():
     change("src/media.rs", "op.join()).ok();\n", "op.join()).ok() };\n")
     change("src/lib.rs", "connect::connect_icon, connect::connect_open]", "connect::connect_icon, connect::connect_open, probe_menu, probe_click, probe_sleep]")
     change("src/lib.rs", "#[cfg(test)]\nmod tests {", PROBE + "\n#[cfg(test)]\nmod tests {")
+    # 새 버전은 GitHub 대신 시험이 연 서버(Site)에서 찾고, 서버가 없으면 찾지 않는다
+    change("src/update.rs", "const FIRST: Duration = Duration::from_secs(60);", 'const FIRST: Duration = Duration::from_secs(1);\nfn site() -> Option<String> { std::env::var("GTPROBE_SITE").ok() }')
+    change("src/update.rs", "pub fn start(app: AppHandle) {", "pub fn start(app: AppHandle) {\n    if site().is_none() { return }")
+    change("src/update.rs", "fn api() -> String {", 'fn api() -> String {\n    if let Some(s) = site() { return format!("{s}/list") }')
+    change("src/update.rs", "fn files() -> String {", 'fn files() -> String {\n    if let Some(s) = site() { return format!("{s}/files/") }')
     left = [f.name for f in [*(tauri / "src").glob("*.rs"), tauri / "tauri.conf.json"] if any(id in f.read_text(encoding="utf-8") for id in REAL)]
     assert not left, left
     exe, env = cargo(WORK / "target")
@@ -1126,6 +1134,122 @@ def test_about_window(app):
         app.pill()
 
 
+class Site:
+    """릴리스 목록과 설치 파일을 주는 서버. GitHub 대신 이 PC 안에서만 연다."""
+    def __init__(self, version, file):
+        self.asked, self.file, site = [], file, self
+
+        class Answer(BaseHTTPRequestHandler):
+            def do_GET(self):
+                site.asked.append(self.path)
+                body = json.dumps(site.list).encode() if self.path == "/list" else site.file
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Answer)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        self.env = {"GTPROBE_SITE": self.url}
+        name = f"Glance.Tray_{version}_x64-setup.exe"
+        self.list = [{"tag_name": f"v{version}", "draft": False, "prerelease": True, "assets": [
+            {"name": name, "size": len(file), "digest": "sha256:" + hashlib.sha256(file).hexdigest(), "browser_download_url": f"{self.url}/files/{name}"}]}]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def test_settings_menu_from_the_pill(app):
+    """상태창에서 연 설정 메뉴: 뜬 동안에도 화면은 살아 있고, 고른 것이 그대로 된다"""
+    app = app()
+    app.shows(IDLE)
+    app.ev("(window.shut = 0, __TAURI__.event.listen('menu-closed', () => window.shut++), 1)")
+    ask = lambda: app.ev("(__TAURI__.core.invoke('show_menu'), 1)")
+    closed = lambda n: until(lambda: app.ev("window.shut") == n, f"메뉴가 {n}번 닫힘")
+    def menus():
+        name = C.create_unicode_buffer(16)
+        found = []
+        def each(h, _):
+            u.GetClassNameW(W.HWND(h), name, 16)
+            if name.value == "#32768" and u.IsWindowVisible(h):
+                found.append(h)
+            return True
+        u.EnumDesktopWindows(app.desk.handle, EACH(each), 0)
+        return found
+    key = lambda k: u.PostMessageW(W.HWND(menus()[0]), 0x100, k, 0)
+    assert not menus()
+    ask()
+    until(menus, "메뉴")
+    assert app.ev("document.querySelector('#pill').innerText").strip(), "메뉴가 떠 있어도 화면은 답한다"
+    # 뜬 채로 또 누르면 닫힌다
+    ask()
+    until(lambda: not menus(), "메뉴가 닫힘")
+    closed(1)
+    # 아래에서 두 번째(정보)를 고른다
+    ask()
+    until(menus, "다시 뜬 메뉴")
+    for k in (0x26, 0x26, 0x0D):
+        key(k)
+        time.sleep(.2)
+    closed(2)
+    until(lambda: [h for h in app.desk.windows([TEXT["about"][0].replace("{app}", NAME)]) if u.IsWindowVisible(h)], "정보 창")
+    # 맨 아래(종료)를 고르면 꺼지고, 확장이 찾아올 주소도 지운다
+    assert (LOCAL / "link.json").exists()
+    ask()
+    until(menus, "세 번째 메뉴")
+    for k in (0x26, 0x0D):
+        key(k)
+        time.sleep(.2)
+    assert app.left(app.process) == 0
+    assert not (LOCAL / "link.json").exists()
+
+
+def test_new_version(app):
+    """새 버전이 있으면 카드와 메뉴로 알리고, 누를 때만 받는다. 다른 파일이 오면 열지 않는다. 받아서 바꾸는 데까지는 setup_test.py가 본다."""
+    site = Site("99.0.0", b"MZ the file GitHub described")
+    site.file = b"MZ something else"
+    try:
+        a = app(env=site.env)
+        press = lambda what: a.ev(f"__TAURI__.event.emit('ui-action', {{ id: document.querySelector('.layer').dataset.id, a: '{what}' }})")
+        menu = lambda: a.ev("await __TAURI__.core.invoke('probe_menu')")
+        a.shows(TEXT["update.new"][0])
+        a.pill()
+        assert menu()[0][:2] == ["update", TEXT["menu.update"][0].replace("{version}", "99.0.0")], menu()[0]
+        time.sleep(2)
+        assert site.asked == ["/list"], "누르기 전에는 받지 않는다"
+        OPENED.unlink(missing_ok=True)
+        press("notes")
+        until(OPENED.exists, "주소를 엶")
+        assert OPENED.read_text() == f"{PAGE}/releases/tag/v99.0.0"
+        press("start")
+        a.shows(TEXT["update.failed"][0])
+        assert len(site.asked) == 2 and not (LOCAL / "update/setup.exe").exists(), site.asked
+        # 나중에: 카드는 사라지고 메뉴에는 남는다. 껐다 켜도 같은 버전은 다시 알리지 않는다.
+        press("later")
+        a.shows(IDLE)
+        assert menu()[0][0] == "update"
+        a.close()
+        a.process = a.launch()
+        a.shows(IDLE)
+        until(lambda: len(site.asked) == 3 and menu()[0][0] == "update", "다시 찾음")
+        time.sleep(1)
+        assert TEXT["update.new"][0] not in a.ev("document.querySelector('#pill').innerText")
+        # 메뉴에서 끄면 그만 알리고, 껐다 켜도 접속하지 않는다
+        a.ev("await __TAURI__.core.invoke('probe_click', { id: 'updates' })")
+        until(lambda: menu()[0][0] != "update", "메뉴에서 없어짐")
+        a.close()
+        a.process = a.launch()
+        a.shows(IDLE)
+        time.sleep(4)
+        assert len(site.asked) == 3, site.asked
+    finally:
+        site.close()
+
+
 def test_connect_window(app):
     """앱을 켜기만 해도 브라우저에 등록되고, 메뉴로 연 창에 이 PC의 브라우저와 연결된 상태가 나온다."""
     app = app()
@@ -1590,7 +1714,7 @@ def version():
 
 
 TESTS = [test_classic_buttons_of_any_kind, test_classic_buttons_not_read_yet, test_text_follows_the_taskbar_color, test_long_titles_rest_while_out_of_sight, test_slides_quickly_and_smoothly, test_stays_put_while_the_taskbar_is_cloaked, test_follows_apps_opening_and_closing, test_sits_beside_the_tray, test_makes_room_for_argus, test_makes_room_for_every_kind_of_window, test_app_buttons_push_the_pill,
-         test_moves_with_an_auto_hiding_taskbar, test_open_list_follows_the_pill, test_second_launch_leaves_quietly, test_takes_over_from_the_old_app, test_takes_over_from_an_earlier_id, test_installer_can_close_every_copy, test_about_window, test_connect_window, test_comes_back_after_explorer_restarts, test_waits_for_the_taskbar_at_sign_in,
+         test_moves_with_an_auto_hiding_taskbar, test_open_list_follows_the_pill, test_second_launch_leaves_quietly, test_takes_over_from_the_old_app, test_takes_over_from_an_earlier_id, test_installer_can_close_every_copy, test_about_window, test_settings_menu_from_the_pill, test_new_version, test_connect_window, test_comes_back_after_explorer_restarts, test_waits_for_the_taskbar_at_sign_in,
          test_tray_icon_when_explorer_was_busy, test_broken_settings_file, test_saved_place_on_the_screen, test_hides_when_nothing_plays, test_browser_disconnects_and_returns, test_without_windows_media, test_real_player, test_two_players_of_one_app,
          test_frozen_player_does_not_stop_others, test_log_is_opt_in,
          test_page_cannot_reach_out, test_language_from_the_menu, test_hide_and_show_again, test_sleep_timer, test_sleep_timer_leaves_hidden_apps_alone]

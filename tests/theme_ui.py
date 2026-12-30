@@ -136,8 +136,35 @@ def test_no_wrong_color_at_start(browser):
     assert ink(page, "#idle") > 200
 
 
+def test_high_contrast(browser):
+    """Windows 고대비에서는 브라우저가 배경색과 그림자를 지운다. 막대와 테두리는 그래도 보여야 한다."""
+    look = "([s, k]) => { const e = document.querySelector(s), c = getComputedStyle(e); return k === 'edge' ? c.outlineStyle : c.backgroundColor }"
+    pill, panel = open_page(browser, "dark", bar="dark"), open_page(browser, "dark", "panel")
+    for page in (pill, panel):
+        page.send("Emulation.setEmulatedMedia", {"features": [{"name": "forced-colors", "value": "active"}, {"name": "prefers-color-scheme", "value": "dark"}]})
+        page.wait_for_timeout(200)
+    fire(pill, "media", [SPOTIFY, TWITCH])
+    fire(pill, "jobs", JOB)
+    pill.wait_for_timeout(700)
+    pill.evaluate("fire('pill-input', {kind:'click', x:120, y:20, dy:0})")
+    pill.wait_for_timeout(300)
+    for view in ("panel", "list"):
+        for name, payload in pill.evaluate("sent.filter(s => s[0] === 'ui-sync')")[-1:]:
+            fire(panel, name, dict(payload, view=view))
+        fire(panel, "ui-open", {"n": 1, "view": view, "x": 40, "w": 280, "room": 500, "below": False})
+        panel.wait_for_timeout(700)
+        for box in (["#panel"] if view == "panel" else [".card", "#gear"]):
+            assert panel.evaluate(look, [box, "edge"]) != "none", box
+    back = {}
+    for page, on, off in ((pill, ".bar i", ".bar"), (pill, ".vol-meter i", ".vol-meter"), (pill, ".thumb", ".seg-i"),
+                          (panel, ".s-track i", ".s-track span"), (panel, ".f-track i", ".f-track"), (panel, ".dot.on", "#panel"), (panel, ".dot:not(.on)", "#panel")):
+        back[on] = page.evaluate(look, [on, ""]), page.evaluate(look, [off, ""])
+    assert all(a != b for a, b in back.values()), back
+    assert not pill.errors and not panel.errors, pill.errors + panel.errors
+
+
 TESTS = [test_follows_the_taskbar, test_places_off_the_taskbar_follow_apps, test_changes_without_a_restart, test_panel_follows_apps,
-         test_faint_icons_on_the_taskbar, test_no_wrong_color_at_start]
+         test_faint_icons_on_the_taskbar, test_no_wrong_color_at_start, test_high_contrast]
 
 if __name__ == "__main__":
     main(TESTS)

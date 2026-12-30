@@ -129,6 +129,62 @@ def test_list(browser):
     assert not w.errors, w.errors
 
 
+def test_settings_button(browser):
+    many = [media(f"tab:1:{i}", "Zen", f"영상 {i}", "youtube.com", True) for i in range(20)]
+    for items, below in (([SPOTIFY], False), ([SPOTIFY, YOUTUBE, TWITCH], False), (many, False), ([SPOTIFY, YOUTUBE], True), (many, True)):
+        w = Windows(browser)
+        w.media(*items)
+        w.pill.wait_for_timeout(100)
+        assert w.panel.locator("#gear").is_hidden()
+        w.input("right")
+        w.settle()
+        assert not w.calls("show_menu")
+        if below:
+            w.fire(w.panel, "ui-move", {"x": 40, "room": 900, "below": True})
+        w.panel.wait_for_timeout(700)
+        gear, cards = w.panel.locator("#gear").bounding_box(), [card(w, i).bounding_box() for i in range(len(items))]
+        assert gear["x"] + gear["width"] == 320, "카드의 오른쪽 끝에 맞춘다"
+        # 상태창에서 먼 쪽 끝, 카드와 겹치지 않고 창 밖으로 나가지 않는 자리
+        assert 0 <= gear["y"] and gear["y"] + gear["height"] <= 560, gear
+        if len(items) < 10:
+            gap = gear["y"] - cards[-1]["y"] - 40 if below else cards[0]["y"] - gear["y"] - gear["height"]
+            assert gap == 6, gap
+        # 이 자리도 마우스를 받는다
+        x, y, *size = w.panel.evaluate("calls.filter(c => c[0] === 'set_hit_rects').at(-1)[1].rects[1]")
+        assert (x, y, size) == (gear["x"], gear["y"], [26, 26])
+        assert (w.panel.locator("#gear").get_attribute("aria-label"), w.panel.locator("#gear").get_attribute("title")) == ("설정", "설정")
+        w.panel.locator("#gear").click()
+        w.settle()
+        assert len(w.calls("show_menu")) == 1 and w.panel.locator("#list").is_visible(), "메뉴가 떠 있는 동안 목록은 그대로"
+        # 메뉴가 닫히면 목록도 접힌다
+        w.fire(w.pill, "menu-closed", None)
+        w.settle()
+        w.panel.wait_for_timeout(500)
+        assert w.panel.locator("#list").is_hidden() and w.panel.locator("#gear").is_hidden()
+        assert not w.errors, w.errors
+
+
+def test_settings_button_follows_the_cards(browser):
+    w = Windows(browser)
+    w.media(SPOTIFY, YOUTUBE)
+    w.pill.wait_for_timeout(100)
+    w.input("right")
+    w.settle()
+    w.panel.wait_for_timeout(500)
+    before = w.panel.locator("#gear").bounding_box()["y"]
+    w.media(SPOTIFY, YOUTUBE, TWITCH)
+    w.settle()
+    w.panel.wait_for_timeout(700)
+    assert before - w.panel.locator("#gear").bounding_box()["y"] == 46
+    # 자세히 보기로 바꾸면 같이 사라진다
+    card(w, 0).click(position={"x": 120, "y": 20})
+    w.settle()
+    w.input("click")
+    w.settle(500)
+    assert w.panel.locator("#panel").is_visible() and w.panel.locator("#gear").is_hidden()
+    assert not w.errors, w.errors
+
+
 def test_switch_from_panel(browser):
     w = Windows(browser)
     w.media(SPOTIFY, YOUTUBE)
@@ -261,4 +317,4 @@ def test_late_hide_names_the_opening(browser):
 
 
 if __name__ == "__main__":
-    main([test_list, test_switch_from_panel, test_quit, test_store_app, test_late_hide_names_the_opening])
+    main([test_list, test_settings_button, test_settings_button_follows_the_cards, test_switch_from_panel, test_quit, test_store_app, test_late_hide_names_the_opening])

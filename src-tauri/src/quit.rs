@@ -56,7 +56,7 @@ fn allowed(source: &Source) -> bool {
 
 pub fn program(source: &Source, title: &str, artist: &str, playing: bool) -> &'static str {
     // 브라우저는 탭 하나 때문에 통째로 끄지 않는다
-    if source.browser || !allowed(source) {
+    if (source.browser && !source.web) || !allowed(source) {
         return MISSING;
     }
     unsafe {
@@ -83,14 +83,14 @@ pub fn program(source: &Source, title: &str, artist: &str, playing: bool) -> &'s
 
     let count = || media::cards(source.id()).iter().filter(|c| c.playing).count();
     let before = if playing && paused.is_none() { count() } else { 0 };
-    if unsafe { PostMessageW(Some(win.hwnd()), WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_err() {
-        return MISSING;
-    }
-    if !wait(30, || closed(win, &windows(source))) {
+    // 관리자 권한으로 켠 프로그램에는 부탁을 보낼 수 없다
+    let asked = unsafe { PostMessageW(Some(win.hwnd()), WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_ok();
+    if !asked || !wait(30, || closed(win, &windows(source))) {
+        // 어느 창인지 알아보려고 멈췄던 재생을 되돌린다
         if let Some(card) = paused {
             card.play(true);
         }
-        return CONFIRM;
+        return if asked { CONFIRM } else { MISSING };
     }
     // 창이 사라진 뒤에도 앱이 정리하는 동안 재생 중으로 남아 있을 수 있다
     let ended = || win.pid.is_some_and(|pid| !source.processes().contains(&pid));
@@ -157,7 +157,7 @@ fn windows(source: &Source) -> Vec<Win> {
                 win.pid = core;
                 main.push(win);
             }
-        } else if source.owns(pid) {
+        } else if source.owns_window(hwnd, pid) {
             if class == CORE {
                 // 최소화한 Store 앱은 안쪽 창이 겉창에서 떨어져 나온다. 닫는 것은 겉창이다.
                 cores.push(pid);
@@ -234,9 +234,19 @@ fn cloak(hwnd: HWND) -> u32 {
 }
 
 /// 창에 적힌 앱 ID (작업 표시줄이 창을 묶을 때 쓰는 것)
-fn window_app_id(hwnd: HWND) -> Option<String> {
+pub fn window_app_id(hwnd: HWND) -> Option<String> {
     let value = unsafe { SHGetPropertyStoreForWindow::<IPropertyStore>(hwnd).ok()?.GetValue(&PKEY_AppUserModel_ID).ok()? };
     BSTR::try_from(&value).ok().map(|s| s.to_string()).filter(|s| !s.is_empty())
+}
+
+/// 이 앱 ID가 적힌 보이는 창들의 프로세스
+pub fn windows_of(app_id: &str) -> Vec<u32> {
+    let shown = |h: &HWND| unsafe { IsWindowVisible(*h) }.as_bool();
+    let ours = |h: &HWND| window_app_id(*h).is_some_and(|id| id.eq_ignore_ascii_case(app_id));
+    let mut pids: Vec<u32> = all_windows(None).into_iter().filter(shown).filter(ours).map(pid_of).collect();
+    pids.sort();
+    pids.dedup();
+    pids
 }
 
 /* ---------- 어느 창인지 고르기 ---------- */

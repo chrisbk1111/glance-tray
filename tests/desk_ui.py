@@ -159,7 +159,7 @@ def test_opens_below(browser):
     # 목록: 상태창 바로 아래부터, 순서는 위로 열 때와 같다
     w.pill.mouse.click(120, 20, button="right")
     assert w.visible() == ["list"]
-    assert w.need == 4 * 46 + 16
+    assert w.need == 4 * 46 + 16 + 32       # 끝에 설정 버튼이 있다
     w.panel.wait_for_timeout(600)
     cards = w.panel.locator(".card")
     ys = [cards.nth(i).bounding_box()["y"] for i in range(4)]
@@ -186,6 +186,8 @@ def test_long_list_below(browser):
     w.panel.wait_for_timeout(100)
     last = w.panel.locator(".card").nth(3).bounding_box()
     assert last["y"] + 40 <= 150
+    gear = w.panel.locator("#gear").bounding_box()
+    assert last["y"] + 40 < gear["y"] and gear["y"] + 26 <= 150, gear
     assert not w.errors, w.errors
 
 
@@ -201,10 +203,21 @@ def test_returns_while_open(browser):
     w.pill.mouse.click(120, 20)
     assert w.visible() == ["panel"]
     w.pill.mouse.move(120, 200)
-    # 마우스가 패널 위면 새 작업을 계속 보여 주고, 벗어나면 잠시 뒤 돌아온다
+    # 마우스가 패널 위면 누르려던 버튼이 바뀌지 않게 보던 카드를 그대로 둔다. 벗어나도 뒤늦게 바꾸지 않는다.
     w.fire(w.pill, "panel-hover", True)
     w.fire(w.pill, "jobs", JOB)
-    w.pill.wait_for_timeout(2300)
+    w.pill.wait_for_timeout(700)
+    assert "밤 산책" in shown(w)
+    w.fire(w.pill, "panel-hover", False)
+    w.pill.wait_for_timeout(1200)
+    assert "밤 산책" in shown(w)
+    w.fire(w.pill, "jobs", [])
+    w.pill.wait_for_timeout(300)
+    # 새 작업을 보여 주는 중에 마우스를 패널에 올리면 계속 보여 주고, 벗어나면 잠시 뒤 돌아온다
+    w.fire(w.pill, "jobs", JOB)
+    w.pill.wait_for_timeout(700)
+    w.fire(w.pill, "panel-hover", True)
+    w.pill.wait_for_timeout(1600)
     assert "압축" in shown(w)
     w.fire(w.pill, "panel-hover", False)
     w.pill.wait_for_timeout(500)
@@ -235,13 +248,13 @@ def test_tray_is_unchanged(browser):
         assert w.visible() == [view]
         w.fire(w.pill, "outside-click", None)
         assert w.visible() == []
-    # 패널이 열려 있는 동안에는 새 작업을 보여 준 채로 둔다
+    # 패널이 열려 있는 동안에는 새 작업이 와도 보던 카드를 그대로 둔다
     w.input("click")
     w.input("leave")
     w.settle()
     w.fire(w.pill, "jobs", JOB)
-    w.pill.wait_for_timeout(2200)
-    assert "압축" in shown(w)
+    w.pill.wait_for_timeout(1000)
+    assert "밤 산책" in shown(w)
     assert not w.errors, w.errors
 
 

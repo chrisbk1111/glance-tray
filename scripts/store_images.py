@@ -2,7 +2,8 @@
 곡, 사이트, 아이콘은 모두 지어낸 것이다. 상표가 있는 그림은 넣지 않는다.
 
     python scripts/store_images.py            # extension/icons 와 release/chrome-edge/그림
-    python scripts/store_images.py icons      # 아이콘만"""
+    python scripts/store_images.py icons      # 아이콘만
+    python scripts/store_images.py firefox    # release/mozilla/그림 (Mozilla 부가 기능 사이트)"""
 import base64, html, json, shutil, sys, tempfile
 from pathlib import Path
 
@@ -67,7 +68,7 @@ def icons(browser, folder):
         page.close()
 
 
-def widget(browser, folder, lang, what):
+def widget(browser, folder, lang, what, app="Chrome"):
     """상태창과 패널을 두 배로 찍는다. what: list 또는 panel"""
     page_file = folder / "src/index.html"
     if not page_file.exists():
@@ -86,7 +87,7 @@ def widget(browser, folder, lang, what):
     for i, ((site, color, path), (title, artist)) in enumerate(zip(SITES, TEXT[lang]["songs"])):
         svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64"><rect width="64" height="64" rx="14" fill="{color}"/><path d="{path}" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>'
         page.evaluate("p => showSite(p)", {"site": site, "url": "data:image/svg+xml;base64," + base64.b64encode(svg.encode()).decode()})
-        cards.append({"id": f"tab:1:{i}", "key": f"tab:1:{i}{title}", "app": "chrome.exe", "name": "Chrome", "browser": True, "youtube": False, "site": site,
+        cards.append({"id": f"tab:1:{i}", "key": f"tab:1:{i}{title}", "app": app.lower() + ".exe", "name": app, "browser": True, "youtube": False, "site": site,
                       "volume": {"level": [70, 25, 90][i], "muted": False}, "title": title, "artist": artist, "playing": i != 2, "position": [64, 1830, 915][i],
                       "duration": [204, 7200, 2710][i], "canSeek": True, "tab": True, "buttons": [True, True, True]})
     # 마지막에 온 카드가 앞에 나온다
@@ -117,11 +118,11 @@ h1{margin:28px 0 18px;font-size:50px;line-height:1.2;font-weight:650;text-wrap:b
             page.close()
 
 
-def welcome(browser, folder, lang):
+def welcome(browser, folder, lang, scheme="chrome-extension"):
     words = json.loads((ROOT / f"extension/_locales/{lang}/messages.json").read_text(encoding="utf-8"))
     page = open_page(browser, 700, 860, 2)
     page.add_init_script(f"""const words = {json.dumps(words)}, hear = {{ addListener(){{}} }};
-window.chrome = {{ runtime: {{ getURL: p => 'chrome-extension://id/' + p }}, i18n: {{ getMessage: k => words[k].message, getUILanguage: () => '{lang}' }},
+window.chrome = {{ runtime: {{ getURL: p => '{scheme}://id/' + p }}, i18n: {{ getMessage: k => words[k].message, getUILanguage: () => '{lang}' }},
   storage: {{ local: {{ get: async () => ({{}}), set: async () => {{}} }}, onChanged: hear }}, permissions: {{ contains: async () => false }} }};""")
     page.goto((ROOT / "extension/welcome.html").as_uri())
     page.wait_for_function("document.body.dataset.ready")
@@ -129,6 +130,24 @@ window.chrome = {{ runtime: {{ getURL: p => 'chrome-extension://id/' + p }}, i18
     image = shot(page, None, 700, 700)
     page.close()
     return image
+
+
+def firefox(browser, folder):
+    """Mozilla는 그림을 한 벌만 받고 설명만 언어별로 넣는다. 그림 안에 글을 넣지 말라고 권해서 화면만 크게 놓는다."""
+    out = ROOT / "release/mozilla/그림"
+    style = """body{width:1280px;height:800px;overflow:hidden;background:#e8eefb;display:grid;place-items:center}
+img{border-radius:22px;box-shadow:0 24px 60px rgba(40,60,110,.22)}"""
+    for n, (image, size) in enumerate([(widget(browser, folder, "en", "list", "Firefox"), "width:1000px"), (widget(browser, folder, "en", "panel", "Firefox"), "height:720px"),
+                                       (welcome(browser, folder, "en", "moz-extension"), "height:720px")], 1):
+        page = open_page(browser, 1280, 800)
+        show(page, folder, f'<img style="{size}" src="{image}">', style)
+        shot(page, out / f"screenshot-{n}.png", 1280, 800)
+        page.close()
+    page = open_page(browser, 128, 128)
+    page.send("Emulation.setDefaultBackgroundColorOverride", {"color": {"r": 0, "g": 0, "b": 0, "a": 0}})
+    show(page, folder, logo(128), "body{display:grid;place-items:center;height:100vh}")
+    shot(page, out / "icon-128.png", 128, 128)
+    page.close()
 
 
 def tile(browser, folder):
@@ -144,8 +163,11 @@ if __name__ == "__main__":
     browser = Browser("msedge")
     try:
         with tempfile.TemporaryDirectory() as temp:
-            icons(browser, Path(temp))
-            if "icons" not in sys.argv[1:]:
+            if "firefox" in sys.argv[1:]:
+                firefox(browser, Path(temp))
+            else:
+                icons(browser, Path(temp))
+            if not sys.argv[1:]:
                 screenshots(browser, Path(temp))
                 tile(browser, Path(temp))
     finally:

@@ -11,7 +11,7 @@
   "stepRun": { "message": "Keep the app running. It connects to this extension by itself." },
   "stepPlay": { "message": "Play music or a video in your browser, and a card appears on the taskbar." },
   "sendsHead": { "message": "What is sent" },
-  "sendsTab": { "message": "The title, address and site icon of tabs that have played sound" },
+  "sendsTab": { "message": "The title, website (such as example.com) and site icon of tabs that have played sound" },
   "sendsMedia": { "message": "The title, artist and artwork of what is playing" },
   "sendsState": { "message": "Whether it is playing, its position and length, and the volume" },
   "whereHead": { "message": "Where it goes" },

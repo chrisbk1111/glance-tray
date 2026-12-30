@@ -49,6 +49,8 @@ struct MediaState {
     app: String,
     name: Option<String>,
     browser: bool,
+    /// 브라우저에서 앱으로 설치한 사이트면 그 브라우저 이름. 음량은 그 브라우저 전체의 것이다.
+    within: Option<String>,
     youtube: bool,
     /// 브라우저 미디어의 사이트 (예: "soundcloud.com"). 아이콘은 "site-icon"으로 따로 온다.
     site: Option<String>,
@@ -278,10 +280,13 @@ impl MediaState {
     }
 }
 
+/// 버튼을 눌렀을 때 앱이 새 상태를 알릴 때까지 기다리는 시간
+const SETTLE: Duration = Duration::from_millis(120);
+
 fn run(app: AppHandle, link: Link, rx: Receiver<Cmd>) {
     let mut mgr = Windows::default();
     let mut arts = Arts::default();
-    let mut icons_sent: HashSet<String> = HashSet::new();
+    let mut icons = Icons::default();
     let mut sources: HashMap<String, Source> = HashMap::new();
     // 읽을 때만 출력 목록을 잠깐 재사용한다. 음량 변경 대상은 명령을 받을 때마다 새로 확인한다.
     let mut outputs = Vec::new();
@@ -291,6 +296,7 @@ fn run(app: AppHandle, link: Link, rx: Receiver<Cmd>) {
     let mut tabs = Tabs::default();
     let mut slots = Slots::default();
     let mut frozen = Frozen::default();
+    let mut played = Played::default();
     let mut sent = Sent::new(Instant::now());
     let interval = Duration::from_millis(500);
     let mut next_poll = Instant::now() + interval;
@@ -313,7 +319,8 @@ fn run(app: AppHandle, link: Link, rx: Receiver<Cmd>) {
                 if !send_tab(&link, &id, &action, json!(value)) {
                     failed(&app, &id, &action, value);
                 }
-                std::thread::sleep(Duration::from_millis(120));
+                next_poll = Instant::now() + SETTLE;
+                continue;
             }
             Ok(Cmd::Volume { id, app_id, level, muted, seq }) => {
                 // 조작 직전에 미디어 세션과 오디오 출력을 다시 확인한다. 사라진 앱을 다른 앱으로 대체하지 않는다.
@@ -335,8 +342,9 @@ fn run(app: AppHandle, link: Link, rx: Receiver<Cmd>) {
                 if let (false, Some(id)) = (ok, &id) {
                     failed(&app, id, &action, value);
                 }
-                // 앱이 상태를 반영할 시간을 조금 준 뒤 바로 새로 읽는다
-                std::thread::sleep(Duration::from_millis(120));
+                // 앱이 상태를 반영할 시간을 조금 준 뒤 바로 새로 읽는다. 그사이 누른 다른 버튼은 기다리지 않는다.
+                next_poll = Instant::now() + SETTLE;
+                continue;
             }
             Err(RecvTimeoutError::Disconnected) => return,
             Err(RecvTimeoutError::Timeout) => {}
@@ -383,6 +391,7 @@ fn run(app: AppHandle, link: Link, rx: Receiver<Cmd>) {
         let list = sessions(&mut mgr, &mut slots, &mut frozen);
         let mut needs_audio = false;
         tabs.forget(|id| list.iter().any(|(sid, _)| sid == id));
+        played.0.retain(|id| list.iter().any(|(sid, _)| sid == id));
         for (sid, s) in list {
             let (mut state, props) = match read(&s, &mut frozen, app_of(&sid)) {
                 Ok(v) => v,
@@ -403,7 +412,11 @@ fn run(app: AppHandle, link: Link, rx: Receiver<Cmd>) {
             active_sources.insert(state.app.clone());
             let src = sources.entry(state.app.clone()).or_insert_with(|| Source::resolve(&state.app));
             state.name = src.name.clone();
-            state.browser = src.browser;
+            state.browser = src.browser && !src.web;
+            state.within = src.web.then(|| src.exe().and_then(crate::browsers::identify)).flatten().map(|b| b.name);
+            if played.never(&sid, &state) {
+                continue;
+            }
             state.buttons = trusted(src.browser, state.buttons);
             let known: Vec<_> = linked.iter().filter(|(s, _)| src.may_be(s)).collect();
             if !known.is_empty() && tabs.covers(&sid, src, &known, &state) {
@@ -413,10 +426,14 @@ fn run(app: AppHandle, link: Link, rx: Receiver<Cmd>) {
                 outputs = audio::streams();
                 refresh_outputs = Instant::now() + Duration::from_millis(1500);
             }
+            if src.follow(audio::webview_apps(&outputs)) {
+                state.name = src.name.clone();
+                icons.forget(&state.app);
+            }
             needs_audio = true;
             state.volume = src.read(&outputs);
             let mut track = Track { gecko: src.gecko, artist: !state.artist.trim().is_empty(), ..Default::default() };
-            if src.browser {
+            if state.browser {
                 let site = match finder.get(&state.key, src, &state.title, &state.artist, state.duration, state.playing) {
                     Found::Site(site) => {
                         (track.site, track.bare) = (Some(site.host.clone()), Some(site.bare));
@@ -437,8 +454,10 @@ fn run(app: AppHandle, link: Link, rx: Receiver<Cmd>) {
                     state.site = Some(site.host);
                 }
             }
-            if icons_sent.insert(state.app.clone()) {
-                emit_icon(&app, &state.app);
+            // 막 켜진 프로그램이라 실행 파일도 몰랐으면 다음에 그것부터 다시 알아본다. 모르면 음량과 끄기도 안 된다.
+            let lost = src.exe().is_none() && !state.app.contains('!');
+            if icons.send(&app, &state.app) == Some(false) && lost {
+                sources.remove(&state.app);
             }
             if arts.due(&sid, &state.key, track, Instant::now()) {
                 let art = thumbnail(&props, &mut frozen, app_of(&sid)).ok().flatten();
@@ -453,9 +472,7 @@ fn run(app: AppHandle, link: Link, rx: Receiver<Cmd>) {
         let at = states.iter().take_while(|s: &&MediaState| s.app.to_lowercase().contains("spotify")).count();
         states.splice(at..at, tabs.read(&app, &link, &linked));
         for s in states.iter().filter(|s| s.tab) {
-            if icons_sent.insert(s.app.clone()) {
-                emit_icon(&app, &s.app);
-            }
+            icons.send(&app, &s.app);
         }
         arts.keep(|id| states.iter().any(|s| s.id == id));
         last_sites.retain(|sid, _| states.iter().any(|s| &s.id == sid));
@@ -464,7 +481,7 @@ fn run(app: AppHandle, link: Link, rx: Receiver<Cmd>) {
             outputs.clear();
             refresh_outputs = Instant::now();
         }
-        icons_sent.retain(|id| states.iter().any(|s| &s.app == id));
+        icons.keep(|id| states.iter().any(|s| s.app == id));
         if sent.news(&states, Instant::now()) {
             let _ = app.emit("media", states);
         }
@@ -477,6 +494,21 @@ fn run(app: AppHandle, link: Link, rx: Receiver<Cmd>) {
 fn failed(app: &AppHandle, id: &str, action: &str, value: Option<f64>) {
     if action == "seek" {
         let _ = app.emit("seek-failed", (id, value));
+    }
+}
+
+/// 한 번이라도 재생한 것을 본 세션들
+#[derive(Default)]
+struct Played(HashSet<String>);
+
+impl Played {
+    /// 듣는 것이 아닌데 Windows의 목록에 올라온 것인지. 라이엇 클라이언트처럼 화면을 꾸미는 짧은 영상을 멈춘 채 올려 두는 프로그램이 있다.
+    /// 아티스트도 없이 0초에 멈춰 있으면 재생할 때까지 보여 주지 않는다. 브라우저의 탭은 사람이 연 것이라 그대로 보여 준다.
+    fn never(&mut self, sid: &str, state: &MediaState) -> bool {
+        if state.playing || state.position > 0.5 || state.browser || !state.artist.trim().is_empty() {
+            self.0.insert(sid.to_string());
+        }
+        !self.0.contains(sid)
     }
 }
 
@@ -508,7 +540,9 @@ impl Tabs {
         // 같은 브라우저인지 확실하지 않으면 제목이 맞을 때만 같은 것으로 본다
         let sure = browsers.iter().any(|(s, _)| s.same(source));
         let duration = if sure { state.duration } else { 0.0 };
-        if browsers.iter().flat_map(|(_, b)| &b.tabs).any(|t| same_media(t, &state.title, duration)) {
+        // 유튜브 목록의 미리보기는 듣는 것이 아니다. 확장도 탭으로 알리지 않는다.
+        let preview = browsers.iter().flat_map(|(_, b)| &b.previews).any(|p| same_preview(p, &state.title, duration));
+        if preview || browsers.iter().flat_map(|(_, b)| &b.tabs).any(|t| same_media(t, &state.title, duration)) {
             self.strangers.remove(sid);
             return true;
         }
@@ -555,6 +589,10 @@ impl Tabs {
     }
 }
 
+fn same_preview(p: &link::Preview, title: &str, duration: f64) -> bool {
+    title_score(&p.title, title) > 0 || (duration > 0.0 && (p.duration - duration).abs() < 1.0)
+}
+
 fn same_media(tab: &Tab, title: &str, duration: f64) -> bool {
     [&tab.name, &tab.title, &tab.frame].iter().any(|t| title_score(t, title) > 0)
         || (duration > 0.0 && (tab.duration - duration).abs() < 1.0)
@@ -570,6 +608,7 @@ fn tab_state(source: &Source, browser: &link::Browser, tab: &Tab) -> MediaState 
         app: browser.app.clone(),
         name: source.name.clone(),
         browser: true,
+        within: None,
         youtube: is_youtube(&host),
         site: Some(host.strip_prefix("www.").unwrap_or(&host).to_string()).filter(|h| !h.is_empty()),
         volume: Some(Volume { level: tab.level, muted: tab.muted }),
@@ -586,9 +625,43 @@ fn tab_state(source: &Source, browser: &link::Browser, tab: &Tab) -> MediaState 
     }
 }
 
-/// 앱 아이콘을 찾아 "media-icon" 이벤트로 보낸다 (작업 표시줄 진행률 쪽도 같이 쓴다)
-pub fn emit_icon(app: &AppHandle, app_id: &str) {
-    let _ = app.emit("media-icon", icon(app_id));
+/// 앱 아이콘을 찾아 "media-icon" 이벤트로 한 번 보낸다 (작업 표시줄 진행률 쪽도 같이 쓴다).
+/// 막 켜진 프로그램은 창과 실행 파일을 조금 뒤에야 찾을 수 있어, 못 찾았으면 점점 드물게 몇 번 더 본다.
+#[derive(Default)]
+pub struct Icons(HashMap<String, (usize, Option<Instant>)>);
+
+impl Icons {
+    const AGAIN: [u64; 4] = [2, 5, 15, 60];
+
+    /// 찾아볼 때면 찾아서 보내고, 찾았는지 알려 준다
+    pub fn send(&mut self, app: &AppHandle, app_id: &str) -> Option<bool> {
+        self.due(app_id, Instant::now()).then(|| {
+            let icon = icon(app_id);
+            let found = icon.url.is_some() || icon.rgba.is_some();
+            self.tried(app_id, found, Instant::now());
+            let _ = app.emit("media-icon", icon);
+            found
+        })
+    }
+
+    fn due(&self, app_id: &str, now: Instant) -> bool {
+        self.0.get(app_id).is_none_or(|(_, next)| next.is_some_and(|t| now >= t))
+    }
+
+    fn tried(&mut self, app_id: &str, found: bool, now: Instant) {
+        let (tries, next) = self.0.entry(app_id.to_string()).or_default();
+        *next = if found { None } else { Self::AGAIN.get(*tries).map(|s| now + Duration::from_secs(*s)) };
+        *tries += 1;
+    }
+
+    pub fn keep(&mut self, on: impl Fn(&str) -> bool) {
+        self.0.retain(|id, _| on(id));
+    }
+
+    /// 다음에 처음부터 다시 찾는다
+    fn forget(&mut self, app_id: &str) {
+        self.0.remove(app_id);
+    }
 }
 
 pub fn icon(app_id: &str) -> MediaIcon {
@@ -680,11 +753,19 @@ impl Frozen {
         }
     }
 
+    /// 꺼진 앱은 잊는다. on: 켜져 있는 앱인지
+    fn keep(&mut self, on: impl Fn(&str) -> bool) {
+        self.0.retain(|key, _| on(key.strip_suffix(ART).unwrap_or(key)));
+    }
+
     /// 대답이 끊긴 지 얼마 안 됐는지. 그동안은 카드를 그대로 둔다.
     fn lately(&self, app: &str) -> bool {
         self.0.get(app).is_some_and(|u| u.since.elapsed() < Duration::from_secs(10))
     }
 }
+
+/// 앨범 그림은 곡 정보와 따로 센다. 그림만 늦는 앱의 카드까지 멈추지 않게.
+const ART: &str = "#art";
 
 /// "앱#번호" → 앱
 fn app_of(sid: &str) -> &str {
@@ -747,7 +828,7 @@ fn sessions(mgr: &mut Windows, slots: &mut Slots, frozen: &mut Frozen) -> Vec<(S
             known.clear();
         }
     }
-    frozen.0.retain(|app, _| apps.iter().any(|(a, _)| a == app));
+    frozen.keep(|app| apps.iter().any(|(a, _)| a == app));
     out.sort_by_key(|(id, _)| !id.to_lowercase().contains("spotify"));
     out
 }
@@ -851,7 +932,7 @@ fn read(s: &Session, frozen: &mut Frozen, app: &str) -> windows::core::Result<(M
 
     let (position, duration, updated) = timeline(s, playing.then_some(rate)).unwrap_or_default();
     let key = format!("{app}|{title}|{artist}");
-    Ok((MediaState { id: String::new(), key, app, name:None, browser:false, youtube:false, site:None,
+    Ok((MediaState { id: String::new(), key, app, name:None, browser:false, within:None, youtube:false, site:None,
         volume:None, title, artist, playing, position, duration, rate, updated, can_seek, tab:false, buttons }, props))
 }
 
@@ -979,7 +1060,7 @@ fn smaller(image: &[u8]) -> windows::core::Result<Vec<u8>> {
 fn thumbnail(props: &Props, frozen: &mut Frozen, app: &str) -> windows::core::Result<Option<String>> {
     let Ok(r) = props.Thumbnail() else { return Ok(None) };
     // 그림을 늦게 주는 것과 앱이 응답하지 않는 것은 다르다. 그림이 막혀도 카드는 그대로 두도록 따로 센다.
-    let app = &format!("{app}#art");
+    let app = &format!("{app}{ART}");
     let stream = frozen.ask(app, |tx| r.OpenReadAsync()?.when(move |r| _ = tx.send(r.and_then(|s| AgileReference::new(&s)))))?.resolve()?;
     let size = stream.Size()?;
     if size == 0 || size > MAX_ART {
@@ -1032,6 +1113,23 @@ pub fn base64(data: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 라이엇 클라이언트는 화면을 꾸미는 10초짜리 영상을 멈춘 채 올려 둔다
+    #[test]
+    fn leaves_out_what_was_never_played() {
+        let (source, browser, tab) = (Source::resolve("a.b.c"), link::Browser { key: 1, app: "x".into(), tabs: vec![], previews: vec![] }, Tab::default());
+        let idle = MediaState { browser: false, playing: false, position: 0.0, duration: 10.0, artist: " ".into(), title: "Riot Client".into(), ..tab_state(&source, &browser, &tab) };
+        let mut played = Played::default();
+        assert!(played.never("r#0", &idle) && played.never("r#0", &idle));
+        // 한 번 재생하면 처음으로 되감아 멈춰도 보인다
+        assert!(!played.never("r#0", &MediaState { playing: true, ..idle.clone() }));
+        assert!(!played.never("r#0", &idle));
+        assert!(played.never("r#1", &idle), "다른 재생은 따로 본다");
+        // 멈춘 채 켜진 음악 앱, 보다 만 영상, 브라우저의 탭
+        for shown in [MediaState { artist: "가수".into(), ..idle.clone() }, MediaState { position: 3.0, ..idle.clone() }, MediaState { browser: true, ..idle.clone() }] {
+            assert!(!Played::default().never("s#0", &shown));
+        }
+    }
 
     #[test]
     fn closing_one_video_keeps_the_other_card() {
@@ -1116,6 +1214,33 @@ mod tests {
         assert!(f.ask("A", |tx| Ok(held.push(tx))).is_err());
         assert_eq!(f.tell("A", |tx| Ok(tx.send(Ok(4)).unwrap())), Ok(4));
         assert_eq!((app_of("P!App#2"), app_of("a#b.exe#0")), ("P!App", "a#b.exe"));
+        // 대답이 없는 것은 앱이 켜져 있는 동안 기억한다. 잊으면 그림을 달라고 할 때마다 다시 기다린다.
+        for key in ["B", "B#art", "C"] {
+            assert!(f.ask(key, |tx| Ok(held.push(tx))).is_err());
+        }
+        f.keep(|app| app == "B");
+        assert_eq!((f.0.contains_key("B"), f.0.contains_key("B#art"), f.0.contains_key("C")), (true, true, false));
+    }
+
+    #[test]
+    fn looks_for_a_missing_icon_a_few_more_times() {
+        let (mut icons, start) = (Icons::default(), Instant::now());
+        let at = |secs| start + Duration::from_secs(secs);
+        assert!(icons.due("a", start));
+        icons.tried("a", false, start);
+        assert!(!icons.due("a", at(1)) && icons.due("a", at(2)) && icons.due("b", start));
+        // 찾으면 그만 찾는다
+        icons.tried("a", true, at(2));
+        assert!(!icons.due("a", at(9999)));
+        // 끝내 없으면 그만둔다
+        for (i, wait) in [0, 2, 7, 22, 82].into_iter().enumerate() {
+            assert!(icons.due("c", at(wait)), "{i}번째");
+            icons.tried("c", false, at(wait));
+        }
+        assert!(!icons.due("c", at(9999)));
+        // 껐다 켜면 처음부터
+        icons.keep(|id| id == "a");
+        assert!(icons.due("c", start) && !icons.due("a", at(9999)));
     }
 
     /// 곡이 바뀐 직후 Windows는 앞 곡의 그림을 주거나 아직 그림이 없다고 한다. 뒤늦게 온 그림도 보여야 한다.
@@ -1245,7 +1370,7 @@ mod tests {
         // 응답 없는 앱의 카드를 그대로 두는 동안에도 배속대로 흐른다
         let t0 = Instant::now();
         let tab = Tab { id: 7, title: "강의".into(), duration: 600.0, playing: true, rate: 2.0, ..Default::default() };
-        let browser = link::Browser { key: 3, app: r"C:\b\chrome.exe".into(), tabs: vec![] };
+        let browser = link::Browser { key: 3, app: r"C:\b\chrome.exe".into(), tabs: vec![], previews: vec![] };
         let card = MediaState { position: 100.0, ..tab_state(&Source::resolve(&browser.app), &browser, &tab) };
         let mut s = Sent::new(t0);
         s.news(std::slice::from_ref(&card), t0);
@@ -1267,7 +1392,7 @@ mod tests {
         // 재생 중에 버튼만 달라져도 화면에 알린다
         let t0 = Instant::now();
         let tab = Tab { id: 7, title: "영상".into(), duration: 600.0, playing: true, ..Default::default() };
-        let browser = link::Browser { key: 3, app: r"C:\b\chrome.exe".into(), tabs: vec![] };
+        let browser = link::Browser { key: 3, app: r"C:\b\chrome.exe".into(), tabs: vec![], previews: vec![] };
         let card = MediaState { buttons: shorts, ..tab_state(&Source::resolve(&browser.app), &browser, &tab) };
         let mut s = Sent::new(t0);
         let later = t0 + Sent::HURRY + Duration::from_secs(1);
@@ -1282,7 +1407,7 @@ mod tests {
         let at = |ms: u64| t0 + Duration::from_millis(ms);
         let card = |position: f64, updated: f64, playing: bool| {
             let tab = Tab { id: 7, title: "노래".into(), url: "https://a.com/".into(), duration: 200.0, playing, ..Default::default() };
-            let browser = link::Browser { key: 3, app: r"C:\b\chrome.exe".into(), tabs: vec![] };
+            let browser = link::Browser { key: 3, app: r"C:\b\chrome.exe".into(), tabs: vec![], previews: vec![] };
             vec![MediaState { position, updated, ..tab_state(&Source::resolve(&browser.app), &browser, &tab) }]
         };
         let mut s = Sent::new(at(0));
@@ -1322,11 +1447,28 @@ mod tests {
         assert!(tabs.strangers.is_empty());
     }
 
+    /// 소리를 켜 둔 유튜브 미리보기는 Windows의 미디어 목록에도 올라온다. 3초가 지나도 카드로 보이면 안 된다.
+    #[test]
+    fn youtube_hover_previews_get_no_card() {
+        let app = r"C:\b\chrome.exe";
+        let preview = link::Preview { title: "숲의 하루".into(), duration: 600.4 };
+        let linked = (Source::resolve(app), link::Browser { key: 3, app: app.into(), tabs: vec![], previews: vec![preview] });
+        let card = |title: &str, duration| MediaState { title: title.into(), duration, ..tab_state(&linked.0, &linked.1, &Tab::default()) };
+        let covered = |state: &MediaState| {
+            let mut tabs = Tabs::default();
+            tabs.strangers.insert("C#0".into(), Instant::now() - Duration::from_secs(10));
+            tabs.covers("C#0", &linked.0, &[&linked], state)
+        };
+        assert!(covered(&card("숲의 하루", 0.0)));
+        assert!(covered(&card("다른 이름", 600.0)));
+        assert!(!covered(&card("시크릿 창의 영상", 90.0)), "확장이 모르는 재생은 그대로 보인다");
+    }
+
     #[test]
     fn unknown_browser_gets_cards_for_its_tabs() {
         let app = r"C:\New Browser\new.exe";
         let tab = Tab { id: 7, title: "(2) 밤 산책 - 예시".into(), url: "https://www.example.com/1".into(), level: 40, ..Default::default() };
-        let browser = link::Browser { key: 3, app: app.into(), tabs: vec![tab.clone()] };
+        let browser = link::Browser { key: 3, app: app.into(), tabs: vec![tab.clone()], previews: vec![] };
         let card = tab_state(&Source::resolve(app), &browser, &tab);
         // 탭 카드면 음량·재생·닫기가 모두 확장을 거쳐 이 탭에만 간다
         assert_eq!((tab_of(&card.id), card.tab, card.browser), (Some((3, 7)), true, true));

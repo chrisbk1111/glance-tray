@@ -15,7 +15,7 @@ window.chrome = {
   runtime: { onConnect: on.connect, onInstalled: on.installed, getURL: p => scheme + '://id/' + p, lastError: undefined, connectNative(){
     dials++; const p = { onMessage: hub(), onDisconnect: hub(), postMessage: m => toApp.push(structuredClone(m)), disconnect(){ window.app = null; } };
     window.app = p; return p; } },
-  storage: { session: { get: async k => k in stored ? { [k]: stored[k] } : {}, set: async o => { Object.assign(stored, o); } },
+  storage: { session: { get: async k => k in stored ? { [k]: stored[k] } : {}, set: async o => { Object.assign(stored, o); }, remove: async k => { delete stored[k]; } },
     local: { get: async k => k in kept ? { [k]: kept[k] } : {}, set: async o => { const was = { ...kept }; Object.assign(kept, o); for (const k in o) on.kept.fire({ [k]: { oldValue: was[k], newValue: o[k] } }, 'local'); } }, onChanged: on.kept },
   tabs: { get: async id => { if (!tabsNow[id]) throw new Error('no tab'); return tabsNow[id]; }, update: (id, c) => updated.push([id, c]), remove: id => removed.push(id),
     query: async () => [], create: async o => { opened.push(o.url); }, onUpdated: on.updated, onRemoved: on.removed },
@@ -50,7 +50,73 @@ def test_each_tab_gets_its_own_card_and_commands(browser):
     page.wait_for_timeout(200)
     assert page.evaluate("last().map(t => t.level)") == [100, 30]
     assert page.evaluate("b.got.map(m => [m.do, m.value ?? null])") == [["gain", 1], ["gain", .3], ["next", None], ["pause", None]]
-    assert page.evaluate("[a.got.length, updated, removed, Object.values(stored)]") == [1, [[1, {"muted": True}]], [2], [30]]
+    assert page.evaluate("[a.got.length, updated, removed, Object.keys(stored).filter(k => k.startsWith('level')).map(k => stored[k])]") == [1, [[1, {"muted": True}]], [2], [30]]
+    assert not page.errors, page.errors
+
+
+def test_a_silenced_tab_never_loses_its_card(browser):
+    """상태창에서 소리를 끈 탭은 카드가 있어야 다시 켤 수 있다. 끈 뒤에는 브라우저의 '소리 남' 표시도 꺼진다."""
+    page = background(browser)
+    names = "Object.fromEntries((last() ?? []).map(t => [t.id, [t.name, t.level, t.muted]]))"
+    page.evaluate("""() => { chrome.runtime.id = 'me'; window.a = page(1); window.b = page(2);
+      for (const p of [a, b]) p.onMessage.fire(playing({title:'노래'})); }""")
+    page.wait_for_timeout(200)
+    page.evaluate("""() => { app.onMessage.fire({tab:1, do:'volume', value:0}); tabsNow[1].audible = false;
+      a.onMessage.fire({gain:0, none:true}); a.onMessage.fire({gain:0, tone:true});
+      // 음소거는 다른 사이트로 옮겨 가도 남는다
+      tabsNow[2].audible = false; tabsNow[2].mutedInfo = {muted:true, reason:'extension', extensionId:'me'}; b.onDisconnect.fire();
+      page(2, {...tabsNow[2], url:'https://other.example.net/'}).onMessage.fire(playing({title:'다른 곳'}));
+      // 0%로 둔 사이트로 돌아왔다
+      stored['level:3:music.example.com'] = 0; page(3, {audible:false}).onMessage.fire(playing({title:'돌아옴', gain:0}));
+      // 사용자가 브라우저에서 음소거해 둔 탭은 들은 적이 없으면 올리지 않는다
+      page(4, {audible:false, mutedInfo:{muted:true, reason:'user'}}).onMessage.fire(playing({title:'몰래'})); }""")
+    page.wait_for_timeout(2600)
+    assert page.evaluate(names) == {"1": ["", 0, False], "2": ["다른 곳", 100, True], "3": ["돌아옴", 0, False]}
+    assert not page.errors, page.errors
+
+
+def test_web_audio_beside_a_video_nobody_played(browser):
+    """소리 없는 배경 영상이 있는 게임 페이지. 전에는 카드가 뜨지 않았다."""
+    page = background(browser)
+    page.evaluate("""() => { page(1).onMessage.fire(playing({silent:true, title:'배경', hum:true, art:'https://cdn.example.com/a.png'}));
+      page(2).onMessage.fire(playing({playing:false, title:'광고'})); page(2, tabsNow[2], 3).onMessage.fire({gain:1, tone:true});
+      window.c = page(3); c.onMessage.fire(playing({title:'노래', hum:true, art:'https://cdn.example.com/c.png'})); }""")
+    page.wait_for_timeout(3400)
+    page.evaluate("() => on.updated.fire(1, {title:'x'})")
+    page.wait_for_timeout(200)
+    assert page.evaluate("last().map(t => [t.id, t.name, t.canToggle])") == [[1, "", False], [2, "", False], [3, "노래", True]]
+    # 듣던 노래를 멈춘 것은 그대로 노래의 카드다
+    page.evaluate("() => c.onMessage.fire(playing({title:'노래', hum:true, playing:false, art:'https://cdn.example.com/c.png'}))")
+    page.wait_for_timeout(200)
+    assert page.evaluate("last().find(t => t.id === 3).name") == "노래"
+    # 노래가 없어지고 Web Audio만 남으면 앞 곡의 그림도 치운다
+    page.evaluate("() => c.onMessage.fire({gain:1, tone:true})")
+    page.wait_for_timeout(2300)
+    assert page.evaluate("[last().find(t => t.id === 3).name, toApp.filter(m => m.type === 'art' && m.id === 3).at(-1).data]") == ["", ""]
+    assert not page.errors, page.errors
+
+
+def test_it_comes_back_even_if_nothing_happens_in_the_page(browser):
+    """앱이 꺼진 동안 페이지를 옮겼다. 그 뒤 페이지가 조용해도 앱이 켜지면 다시 이어진다."""
+    page = background(browser)
+    page.evaluate("() => { window.a = page(1); a.onMessage.fire({gain:1, tone:true}); }")
+    page.wait_for_timeout(3300)
+    page.evaluate("() => { const p = app; app = null; a.onDisconnect.fire(); p.onDisconnect.fire(); }")
+    page.wait_for_timeout(200)
+    page.evaluate("() => { toApp.length = 0; page(1).onMessage.fire({gain:1, tone:true}); }")
+    page.wait_for_timeout(9000)
+    assert page.evaluate("[!!app, last()?.length]") == [True, 1]
+    assert not page.errors, page.errors
+
+
+def test_only_the_site_part_of_the_address_is_sent(browser):
+    """앱은 사이트 이름만 쓴다. 어느 페이지인지, 무엇을 검색했는지는 보내지 않는다."""
+    page = background(browser)
+    page.evaluate("""() => { ['https://www.example.com:8443/watch?v=secret#t=1', 'http://user:pw@example.net/private', 'file:///C:/Users/someone/song.mp3', 'about:blank', undefined]
+      .forEach((url, i) => page(i + 1, { url }).onMessage.fire(playing({ title:'곡' + i }))); }""")
+    page.wait_for_timeout(200)
+    assert page.evaluate("last().map(t => t.url)") == ["https://www.example.com:8443/", "http://example.net/", "", "", ""]
+    assert "secret" not in page.evaluate("JSON.stringify(toApp)")
     assert not page.errors, page.errors
 
 
@@ -484,6 +550,63 @@ def test_youtube_video_buttons(browser):
     assert not page.errors, page.errors
 
 
+# 진짜 유튜브에서 본 순서(2026-12-28). 미리보기는 곡 정보와 미디어 키 동작을 먼저 바꾸고 재생하며, 끝나도 되돌리지 않는다.
+HOVER = """
+<div id="movie_player"><video></video></div><div id="inline-preview-player"><video muted></video></div>
+<script>
+  const [v, peek] = document.querySelectorAll('video'); window.asked = [];
+  const claim = (who, title) => { navigator.mediaSession.metadata = new MediaMetadata({ title });
+    for (const n of ['play', 'pause']) navigator.mediaSession.setActionHandler(n, () => asked.push(who + ' ' + n)); };
+  window.watch = () => { history.pushState(null, '', '/watch?v=a'); claim('영상', '보던 영상'); v.src = wav(30); v.play(); v.onplaying = () => { claim('영상', '보던 영상'); v.onplaying = null; }; };
+  window.hover = (n = 60) => { claim('미리보기', '미리보기 ' + n); peek.src = wav(n); peek.play(); peek.onplaying = () => claim('미리보기', '미리보기 ' + n); };
+</script>"""
+
+
+def test_youtube_hover_preview_is_ignored(browser):
+    """목록에서 썸네일에 마우스를 올리면 나오는 미리보기는 듣는 영상이 아니다"""
+    page = youtube(browser, "/results", HOVER)
+    page.evaluate("hover()")
+    page.wait_for_timeout(600)
+    assert page.evaluate("[peek.paused, states.at(-1).none, states.at(-1).preview ?? null]") == [False, True, None]
+    # 영상을 보다가 멈춰 둔 미니플레이어. 미리보기가 나와도 보던 영상 그대로다.
+    page.evaluate("() => { peek.pause(); watch(); }")
+    page.wait_for_function("states.at(-1).playing && states.at(-1).title === '보던 영상'")
+    page.evaluate("() => { history.pushState(null, '', '/results'); v.pause(); hover(70); }")
+    page.wait_for_timeout(600)
+    same = "(({ title, playing, duration }) => [title, playing, duration])(states.at(-1))"
+    assert page.evaluate(same) == ["보던 영상", False, 30]
+    page.evaluate("() => { peek.pause(); tell({do:'toggle'}); }")
+    page.wait_for_function("states.at(-1).playing")
+    assert page.evaluate(same) == ["보던 영상", True, 30], "유튜브는 이어 재생해도 곡 정보를 되돌리지 않는다"
+    page.evaluate("tell({do:'pause'})")
+    page.wait_for_function("v.paused", timeout=2000)
+    assert page.evaluate("asked") == [], "미리보기의 동작을 부르면 보던 영상에는 아무 일도 없다"
+    # 새 영상을 보면 다시 유튜브가 알려 주는 대로 한다
+    page.evaluate("watch()")
+    page.wait_for_function("states.at(-1).playing")
+    page.wait_for_timeout(300)
+    page.evaluate("tell({do:'pause'})")
+    page.wait_for_timeout(200)
+    assert page.evaluate("asked") == ["영상 pause"]
+    # 소리를 켠 미리보기는 앱이 알아보고 뺄 수 있게 따로 알린다
+    page.evaluate("() => { v.pause(); history.pushState(null, '', '/results'); peek.muted = false; hover(80); }")
+    page.wait_for_timeout(600)
+    assert page.evaluate("states.at(-1).preview") == {"playing": True, "title": "미리보기 80", "duration": 80}
+    assert page.evaluate(same) == ["보던 영상", False, 30]
+    assert not page.errors, page.errors
+
+
+def test_preview_sound_makes_no_card(browser):
+    """소리를 켠 미리보기를 3초 넘게 봐도 이름 없는 소리 카드가 생기지 않고, 앱에는 미리보기라고 알린다"""
+    page = background(browser)
+    page.evaluate("() => { window.a = page(1); a.onMessage.fire({gain:1, none:true, preview:{playing:true, title:'미리보기', duration:60, x:1}}); }")
+    page.wait_for_timeout(3600)
+    page.evaluate("() => on.updated.fire(1, {title:'x'})")
+    page.wait_for_timeout(300)
+    assert page.evaluate("[last(), toApp.filter(m => m.type === 'tabs').at(-1).previews]") == [[], [{"title": "미리보기", "duration": 60}]]
+    assert not page.errors, page.errors
+
+
 def test_other_sites_keep_their_buttons(browser):
     page = browser.new_page(viewport={"width": 300, "height": 200})
     serve(page, "<!doctype html><body>" + WATCH)
@@ -562,11 +685,238 @@ def test_paused_downloads_are_not_in_progress(browser):
     assert not page.errors, page.errors
 
 
-TESTS = [test_paused_downloads_are_not_in_progress, test_each_tab_gets_its_own_card_and_commands, test_nothing_is_sent_before_the_user_agrees,
+def in_page(browser, more=""):
+    page = browser.new_page(viewport={"width": 300, "height": 200})
+    page.errors = []
+    page.on("pageerror", lambda e: page.errors.append(str(e)))
+    page.goto(BLANK)
+    page.evaluate("s => (0, eval)(s)", PAGE_WORLD + more + (EXT / "page.js").read_text(encoding="utf-8"))
+    page.mouse.click(100, 100)                   # 브라우저는 사람이 누른 적 없는 페이지의 재생을 막는다
+    return page
+
+
+# 페이지 안에서 bridge.js를 돌린다. inject(코드) → { port, chrome }
+BRIDGE = """
+window.inject = code => { const hub = () => { const fns = []; return { addListener: f => fns.push(f), fire: (...a) => fns.forEach(f => f(...a)) }; };
+  const got = { ports: [] }; got.chrome = { runtime: { id: 'x', connect(){ if (!this.id) throw new Error('Extension context invalidated.');
+    const port = { sent: [], onMessage: hub(), onDisconnect: hub(), disconnect(){}, postMessage: m => port.sent.push(structuredClone(m)) }; got.ports.push(port); return port; } } };
+  new Function('globalThis', 'chrome', code)({}, got.chrome); return got; };
+"""
+
+
+def test_a_removed_video_leaves_the_list(browser):
+    """목록으로 돌아가며 영상을 떼어 내는 사이트. 떼어 낸 영상의 카드가 남으면, 재생을 눌렀을 때 화면에 없는 영상이 켜진다."""
+    page = in_page(browser)
+    page.evaluate("() => { window.el = document.createElement('video'); el.muted = true; el.src = wav(30); document.body.append(el); el.play(); }")
+    page.wait_for_function("states.at(-1)?.playing")
+    page.evaluate("() => el.remove()")
+    page.wait_for_function("states.at(-1).none", timeout=3000)
+    # 멈춘 뒤에 떼어 낸 것은 아무 소식도 오지 않지만 곧 알아챈다
+    page.evaluate("() => { document.body.append(el); el.play(); }")
+    page.wait_for_function("states.at(-1).playing")
+    page.evaluate("() => el.pause()")
+    page.wait_for_function("states.at(-1).playing === false")
+    page.evaluate("() => el.remove()")
+    page.wait_for_function("states.at(-1).none", timeout=6500)
+    # 화면에 붙인 적 없는 플레이어는 멈춰도 그대로다
+    page.evaluate("() => { window.song = new Audio(wav(40)); song.muted = true; song.play(); }")
+    page.wait_for_function("states.at(-1).playing && states.at(-1).duration === 40")
+    page.evaluate("() => song.pause()")
+    page.wait_for_timeout(5500)
+    assert page.evaluate("[states.at(-1).playing, states.at(-1).duration]") == [False, 40]
+    assert not page.errors, page.errors
+
+
+def test_video_inside_a_component(browser):
+    """shadow DOM 안에 있는 영상의 기본 재생 버튼을 눌렀다. 사이트가 스크립트로 틀지 않으므로 이벤트로만 알 수 있다."""
+    page = in_page(browser)
+    page.evaluate("""() => { const outer = document.createElement('div'), root = outer.attachShadow({ mode:'open' }), inner = document.createElement('div');
+      outer.style.cssText = 'position:fixed;inset:0'; root.append(inner); const deep = inner.attachShadow({ mode:'open' });
+      window.el = document.createElement('video'); el.muted = true; el.controls = true; el.style.cssText = 'width:300px;height:200px'; el.src = wav(30); deep.append(el); document.body.append(outer); }""")
+    page.wait_for_function("el.readyState > 2")
+    page.mouse.click(150, 60)
+    page.evaluate("() => { if (el.paused) el.autoplay = true, el.load(); }")          # 누른 자리가 버튼이 아니었으면 자동 재생으로
+    page.wait_for_function("states.at(-1)?.playing && states.at(-1).duration === 30", timeout=5000)
+    page.evaluate("tell({do:'pause'})")
+    page.wait_for_function("el.paused")
+    assert not page.errors, page.errors
+
+
+def test_volume_comes_back_when_the_extension_is_removed(browser):
+    """확장을 끄거나 지우면 줄여 둔 음량을 되돌릴 수 있는 것은 페이지에 남은 page.js뿐이다"""
+    page = in_page(browser, BRIDGE)
+    page.evaluate("code => { window.ext = inject(code); window.el = new Audio(wav(60)); el.muted = true; document.body.append(el); }", (EXT / "bridge.js").read_text(encoding="utf-8"))
+    page.wait_for_function("ext.ports.length && ext.ports[0].sent.length")
+    page.evaluate("() => ext.ports[0].onMessage.fire({ do:'gain', value:.4 })")
+    page.wait_for_function("states.at(-1).gain === .4")
+    page.wait_for_timeout(17000)
+    assert page.evaluate("states.at(-1).gain") == .4, "확장이 살아 있으면 멈춰 있어도 그대로 둔다"
+    page.evaluate("() => { delete ext.chrome.runtime.id; ext.ports[0].onDisconnect.fire(); }")
+    page.wait_for_function("states.at(-1).gain === 1", timeout=26000)
+    assert not page.errors, page.errors
+
+
+def test_pictures_made_by_the_page(browser):
+    """blob: 주소의 그림은 그 페이지에서만 읽을 수 있다. bridge.js가 읽어 한 번만 넘기고, background.js가 앱에 보낸다."""
+    page = in_page(browser, BRIDGE)
+    page.evaluate("""code => { window.ext = inject(code); window.png = null; const c = document.createElement('canvas'); c.width = c.height = 8; c.getContext('2d').fillRect(0, 0, 8, 8);
+      return new Promise(ok => c.toBlob(b => { png = URL.createObjectURL(b); ok(); })); }""", (EXT / "bridge.js").read_text(encoding="utf-8"))
+    say = "dispatchEvent(new CustomEvent('glance-tray:state', { detail: JSON.stringify({ gain:1, playing:true, title:'노래', duration:100, art:png }) }))"
+    page.evaluate(f"() => {{ {say}; {say}; }}")
+    page.wait_for_function("ext.ports[0].sent.some(m => m.picture)")
+    page.evaluate(f"() => {{ {say}; }}")
+    page.wait_for_timeout(200)
+    sent = page.evaluate("ext.ports[0].sent")
+    pictures = [m["picture"] for m in sent if "picture" in m]
+    assert len(pictures) == 1 and pictures[0]["data"].startswith("data:image/png;base64,"), pictures
+    # 확장이 쉬었다 깨어나 새로 이으면 그림도 다시 준다
+    page.evaluate("() => ext.ports[0].onDisconnect.fire()")
+    page.wait_for_function("ext.ports[1]?.sent.some(m => m.picture)", timeout=3000)
+
+    back = background(browser)
+    back.evaluate("p => { window.a = page(1); a.onMessage.fire(playing({ art:p.url })); setTimeout(() => a.onMessage.fire({ picture:p }), 300); }", pictures[0])
+    back.wait_for_function("toApp.filter(m => m.type === 'art').at(-1)?.data", timeout=3000)
+    assert back.evaluate("fetched") == [pictures[0]["data"]], "인터넷에서 찾지 않는다"
+    # 페이지가 이상한 것을 보내도 그림이 아니면 쓰지 않는다
+    back.evaluate("() => { fetched.length = 0; window.b = page(2); for (const picture of [null, 5, {}, { url:'blob:x', data:'https://a.example/x.png' }, { url:'blob:x', data:7 }]) b.onMessage.fire({ picture }); b.onMessage.fire(playing({ art:'blob:x' })); }")
+    back.wait_for_timeout(400)
+    assert back.evaluate("fetched") == [] and back.evaluate("last().length") == 2
+    assert not page.errors + back.errors, page.errors + back.errors
+
+
+def test_a_failed_picture_is_fetched_again(browser):
+    page = background(browser)
+    page.evaluate("""() => { const real = window.fetch; window.fail = 1; window.fetch = async url => { if (fail-- > 0){ fetched.push('실패'); throw new Error('offline'); } return real(url); };
+      window.a = page(1); a.onMessage.fire(playing({ art:'https://cdn.example.net/a.png' })); }""")
+    page.wait_for_timeout(500)
+    arts = "toApp.filter(m => m.type === 'art').map(m => !!m.data)"
+    assert page.evaluate(arts) == [False]
+    page.wait_for_function(arts + ".at(-1)", timeout=5000)
+    # 그사이 곡이 바뀌었으면 앞 곡의 그림은 다시 받지 않는다
+    page.evaluate("() => { fail = 1; fetched.length = 0; a.onMessage.fire(playing({ art:'https://cdn.example.net/b.png' })); }")
+    page.wait_for_timeout(300)
+    page.evaluate("() => a.onMessage.fire(playing({ art:'https://cdn.example.net/c.png' }))")
+    page.wait_for_timeout(4500)
+    assert page.evaluate("fetched") == ["실패", "https://cdn.example.net/c.png"]
+    assert not page.errors, page.errors
+
+
+def test_paused_tab_stays_after_the_extension_wakes_up(browser):
+    """확장의 배경 스크립트는 한가하면 브라우저가 끄고, 다시 켜지면 아무것도 기억하지 못한다. 멈춰 둔 탭도 듣던 것이다."""
+    page = background(browser)
+    page.evaluate("() => { page(1).onMessage.fire(playing({ gain:.4 })); page(2, { audible:false }).onMessage.fire(playing({ silent:true })); }")
+    page.wait_for_timeout(300)
+    assert page.evaluate("last().map(t => t.id)") == [1]
+    kept = page.evaluate("stored")
+    page = background(browser)
+    page.evaluate("""kept => { stored = kept; page(1, { audible:false }).onMessage.fire(playing({ playing:false, gain:.4 })); page(2, { audible:false }).onMessage.fire(playing({ silent:true }));
+      page(3, { audible:false }).onMessage.fire(playing({ playing:false })); }""", kept)
+    page.wait_for_timeout(300)
+    assert page.evaluate("last().map(t => [t.id, t.level, t.active > 0])") == [[1, 40, True]]
+    # 다른 사이트에 다녀왔으면 앞서 소리가 났던 것은 잊는다
+    page.evaluate("() => { page(1, { url:'https://quiet.example.net/', audible:false }).onMessage.fire(playing({ silent:true })); }")
+    page.wait_for_timeout(200)
+    page.evaluate("() => { page(1, { audible:false }).onMessage.fire(playing({ silent:true })); }")
+    page.wait_for_timeout(200)
+    assert page.evaluate("last()") == []
+    assert not page.errors, page.errors
+
+
+def test_tries_less_often_without_the_app(browser):
+    """앱이 깔려 있지 않은 PC에서 몇 초마다 끝없이 찾지 않는다. 한 번 이어지면 다시 자주 본다."""
+    page = background(browser)
+    page.evaluate("""() => { const dial = chrome.runtime.connectNative; window.times = []; window.missing = true;
+      chrome.runtime.connectNative = () => { times.push(performance.now()); const p = dial(); if (missing) setTimeout(() => p.onDisconnect.fire(), 5); return p; };
+      window.a = page(1); a.onMessage.fire(playing()); }""")
+    for _ in range(35):
+        page.wait_for_timeout(1000)
+        page.evaluate("() => a.onMessage.fire(playing())")
+    gaps = page.evaluate("times.slice(1).map((t, i) => (t - times[i]) / 1000)")
+    assert 2 <= len(gaps) <= 3 and 4.9 < gaps[0] < 7.5 and 9.9 < gaps[1] < 12.5, gaps
+    page.evaluate("() => { missing = false; }")
+    page.evaluate("times.length = 0")
+    page.wait_for_function("times.length === 1", timeout=42000)
+    page.evaluate("() => { const p = app; p.onMessage.fire({ type:'hello' }); times.length = 0; missing = false; p.onDisconnect.fire(); }")
+    page.wait_for_timeout(6500)
+    assert page.evaluate("times.length") == 1
+    assert not page.errors, page.errors
+
+
+def test_the_card_stays_while_the_next_song_loads(browser):
+    """유튜브와 사운드클라우드는 다음 곡으로 넘어갈 때 0.2~1.3초 동안 재생할 것이 하나도 없다. 그사이 카드가 탭 제목으로 바뀌거나 사라졌다 나오지 않게 한다."""
+    page = background(browser)
+    page.evaluate("() => { window.a = page(1); a.onMessage.fire(playing({ title:'첫 곡', art:'https://cdn.example.net/1.png' })); }")
+    page.wait_for_timeout(200)
+    page.evaluate("() => { toApp.length = 0; a.onMessage.fire({ gain:1, none:true }); }")
+    page.wait_for_timeout(600)
+    page.evaluate("() => { a.onMessage.fire({ gain:1, tone:true }); a.onMessage.fire({ gain:1, none:true }); }")        # 사운드클라우드
+    page.wait_for_timeout(600)
+    page.evaluate("() => a.onMessage.fire(playing({ title:'둘째 곡', art:'https://cdn.example.net/2.png' }))")
+    page.wait_for_timeout(300)
+    names = "toApp.filter(m => m.type === 'tabs').map(m => m.tabs.find(t => t.id === 1)?.name ?? null)"
+    assert set(page.evaluate(names)) <= {"첫 곡", "둘째 곡"} and page.evaluate("last().map(t => t.name)") == ["둘째 곡"], page.evaluate(names)
+    assert page.evaluate("toApp.filter(m => m.type === 'art').map(m => !!m.data)") == [True]
+    # 정말 없어졌으면 조금 뒤에 치운다
+    page.wait_for_timeout(2500)
+    assert page.evaluate("last().find(t => t.id === 1).name") == "둘째 곡"
+    page.evaluate("() => a.onMessage.fire({ gain:1, none:true })")
+    page.wait_for_function("last().find(t => t.id === 1)?.name !== '둘째 곡'", timeout=3000)
+    assert not page.errors, page.errors
+
+
+def test_a_tab_that_closes_while_asked_about(browser):
+    """탭 정보를 묻는 사이에 탭이 닫혀도 나머지 탭의 소식은 간다"""
+    page = background(browser)
+    page.evaluate("""() => { const get = chrome.tabs.get; chrome.tabs.get = async id => { const t = await get(id); if (id === 1) a.onDisconnect.fire(); return t; };
+      window.a = page(1); window.b = page(2); a.onMessage.fire(playing()); b.onMessage.fire(playing({ title:'둘' })); }""")
+    page.wait_for_timeout(300)
+    assert page.evaluate("last().map(t => t.name)") == ["둘"]
+    assert not page.errors, page.errors
+
+
+def test_live_streams_have_no_length(browser):
+    """생방송인데 길이를 적는 플레이어가 있다. 지금까지 방송한 만큼 길이가 계속 늘어난다. 그대로 보여 주면 늘 곧 끝날 영상처럼 보인다."""
+    page = in_page(browser)
+    page.evaluate("""() => { window.make = (seconds, at) => { const el = document.createElement('video'); el.muted = true; let d = seconds; el.src = wav(60);
+        Object.defineProperty(el, 'duration', { get: () => d }); document.body.append(el); el.play(); el.grow = by => { d += by; el.dispatchEvent(new Event('durationchange')); }; return el; };
+      window.el = make(40); }""")
+    page.wait_for_function("states.at(-1)?.playing && states.at(-1).duration === 40")
+    for i in range(4):
+        page.wait_for_timeout(3000)
+        page.evaluate("el.grow(3)")
+    page.wait_for_function("states.at(-1).duration === 0", timeout=2000)
+    assert page.evaluate("[states.at(-1).canSeek, states.at(-1).playing]") == [False, True]
+    # 받으면서 길이를 고쳐 적는 평범한 파일은 처음에만 몇 번 늘어난다
+    page.evaluate("() => { el.pause(); el.remove(); window.el = make(100); }")
+    for i in range(6):
+        page.wait_for_timeout(300)
+        page.evaluate("el.grow(20)")
+    page.wait_for_timeout(11000)
+    page.evaluate("el.grow(.7)")
+    page.wait_for_timeout(300)
+    assert page.evaluate("states.at(-1).duration") == 220.7
+    assert not page.errors, page.errors
+
+
+def test_youtube_live_has_no_length(browser):
+    page = youtube(browser, "/watch?v=live", '<div id="movie_player"><video muted></video><div class="ytp-time-display notranslate ytp-live"></div></div>')
+    page.evaluate("() => { window.el = document.querySelector('video'); el.src = wav(30); el.play(); }")
+    page.wait_for_function("states.at(-1)?.playing")
+    assert page.evaluate("[states.at(-1).duration, states.at(-1).canSeek]") == [0, False]
+    page.evaluate("() => document.querySelector('.ytp-time-display').classList.remove('ytp-live')")
+    page.evaluate("tell({do:'gain', value:.5})")
+    page.wait_for_timeout(200)
+    assert page.evaluate("states.at(-1).duration") == 30
+    assert not page.errors, page.errors
+
+
+TESTS = [test_a_tab_that_closes_while_asked_about, test_live_streams_have_no_length, test_youtube_live_has_no_length, test_the_card_stays_while_the_next_song_loads, test_a_removed_video_leaves_the_list, test_video_inside_a_component, test_volume_comes_back_when_the_extension_is_removed, test_pictures_made_by_the_page,
+         test_a_failed_picture_is_fetched_again, test_paused_tab_stays_after_the_extension_wakes_up, test_tries_less_often_without_the_app,
+         test_only_the_site_part_of_the_address_is_sent, test_paused_downloads_are_not_in_progress, test_each_tab_gets_its_own_card_and_commands, test_nothing_is_sent_before_the_user_agrees,
          test_the_welcome_page_opens_only_when_needed, test_welcome_page, test_odd_values_from_a_page_are_cleaned, test_pictures_are_not_fetched_from_the_home_network,
          test_everything_is_sent_again_when_the_app_restarts, test_updating_the_extension_keeps_the_volume, test_level_survives_an_extension_update, test_page_volume_is_a_multiplier, test_pause_never_starts_anything,
          test_volume_comes_back_when_the_app_is_gone, test_big_pictures_are_made_smaller,
          test_a_video_that_is_loading_is_still_playing, test_web_audio_made_with_new_is_turned_down_once, test_pages_kept_for_going_back_connect_again, test_moving_to_another_site_forgets_the_sound,
-         test_youtube_shorts_buttons, test_youtube_shorts_pause_is_checked, test_youtube_video_buttons, test_other_sites_keep_their_buttons]
+         test_youtube_shorts_buttons, test_youtube_shorts_pause_is_checked, test_youtube_video_buttons, test_youtube_hover_preview_is_ignored, test_preview_sound_makes_no_card, test_other_sites_keep_their_buttons, test_a_silenced_tab_never_loses_its_card, test_web_audio_beside_a_video_nobody_played, test_it_comes_back_even_if_nothing_happens_in_the_page]
 if __name__ == "__main__":
     main(TESTS)

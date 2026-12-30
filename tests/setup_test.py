@@ -1,6 +1,6 @@
 """설치 프로그램을 진짜로 돌려 보는 시험. app_test.py의 시험용 사본을 Tauri로 포장한 뒤, 설치 스크립트에서 폴더와 레지스트리 자리만
 시험용으로 바꿔 다시 만들고, 화면에 보이지 않는 데스크톱에서 두 번 눌러 켠 것처럼 켠다. 이 PC에 설치되거나 남는 것은 없다.
-설치 화면의 단추는 마우스 대신 그 창에 메시지를 보내 누른다. 처음 설치와 취소, 켜 둔 채 다시 설치, 새 버전과 예전 버전, 예전 이름의 앱이 깔린 PC, 제거를 본다. 어느 때든 상태창은 하나여야 한다.
+설치 화면의 단추는 마우스 대신 그 창에 메시지를 보내 누른다. 처음 설치와 취소, 켜 둔 채 다시 설치, 새 버전과 예전 버전, 앱이 스스로 업데이트하기, 예전 이름의 앱이 깔린 PC, 제거를 본다. 어느 때든 상태창은 하나여야 한다.
 
     python tests/setup_test.py [시험 이름...]
 """
@@ -9,7 +9,7 @@ import ctypes as C, ctypes.wintypes as W
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from _cargo import cargo
-from app_test import CONF, EACH, EARLY, FORK, HANGUL, ID, LOCAL, NAME, NO_WINDOW, OLD, REAL, ROAMING, ROOT, RUN_KEY, SOFTWARE, THEME, WORK, App, Desktop, build, clean, forget, leave_old_things, linked, until, values, k, u
+from app_test import CONF, EACH, EARLY, FORK, HANGUL, ID, LOCAL, NAME, NO_WINDOW, OLD, REAL, ROAMING, ROOT, RUN_KEY, SOFTWARE, TEXT, THEME, WORK, App, Desktop, Site, build, clean, forget, leave_old_things, linked, until, values, k, u
 
 BOX = WORK / "setup"
 GECKO = "taskbar-status@gtprobe.github.io"
@@ -324,6 +324,26 @@ def test_again_while_running(pc):
         assert pc.shortcuts() == BOTH[1:] and not WEBVIEW.exists()
 
 
+def test_updates_itself(pc):
+    """새 버전 카드에서 ‘업데이트’를 누르면 받아서 바꾸고 다시 켜진다. 상태창은 하나고 설정은 그대로다."""
+    site = Site("9.0.0", Path(pc.files["9.0.0"]).read_bytes())
+    pc.env = site.env
+    try:
+        pc.first()
+        pc.shows(TEXT["update.new"][0])
+        pc.ev("await __TAURI__.core.invoke('probe_click', { id: 'mode:B' })")
+        want, before = pc.settings(), pc.pids()
+        assert want["mode"] == "B" and pc.entries() == {NAME: VERSION} and site.asked == ["/list"]
+        pc.ev("__TAURI__.event.emit('ui-action', { id: document.querySelector('.layer').dataset.id, a: 'start' })")
+        until(lambda: pc.entries() == {NAME: "9.0.0"} and pc.pids() and not set(before) & set(pc.pids()), "새 버전으로 바뀌어 다시 켜짐", 40)
+        pc.one()
+        assert pc.settings() == want and site.asked[1].startswith("/files/")
+        # 받은 설치 파일은 다시 켜진 앱이 새 버전을 찾을 때 치운다
+        until(lambda: not (LOCAL / "update").exists(), "받은 파일을 치움")
+    finally:
+        site.close()
+
+
 def test_after_a_copy_from_elsewhere(pc):
     """설치하지 않고 켜 둔 같은 앱(개발용)이 있으면 그것도 끄고, 설치된 하나만 남는다"""
     dev = BOX / "Dev/taskbar-status.exe"
@@ -439,7 +459,7 @@ def test_uninstall(pc):
     assert not values(rf"{SOFTWARE}\gtearly\{NAME}")
 
 
-TESTS = [test_first_time, test_cancel, test_finish, test_languages, test_silent, test_old_webview2, test_again_while_running, test_after_a_copy_from_elsewhere, test_replaces_the_old_name, test_replaces_an_earlier_id, test_leftovers_of_a_deleted_app, test_uninstall]
+TESTS = [test_first_time, test_cancel, test_finish, test_languages, test_silent, test_old_webview2, test_again_while_running, test_updates_itself, test_after_a_copy_from_elsewhere, test_replaces_the_old_name, test_replaces_an_earlier_id, test_leftovers_of_a_deleted_app, test_uninstall]
 
 
 def main():

@@ -7,6 +7,7 @@
 //!
 //! 앱은 이 PC 안에서만 열리는 임의의 포트를 쓰고, 포트와 암호를 사용자 폴더의 link.json에 적어 둔다.
 //! 암호를 모르는 다른 프로그램이나 웹 페이지의 연결은 바로 끊는다.
+//! 거꾸로 host도 앱의 답(link.json의 answer)을 받은 뒤에만 말을 옮긴다. 앱이 꺼진 뒤 그 포트를 우연히 다른 프로그램이 쓰고 있을 수 있다.
 //! 메시지는 브라우저 규격 그대로 "길이(4바이트) + JSON"이다.
 
 use crate::{APP_ID, SOFTWARE, old};
@@ -121,14 +122,27 @@ pub fn host() {
 #[derive(Serialize, Deserialize)]
 struct Door {
     port: u16,
+    /// 연결하는 쪽이 대는 암호
     token: String,
+    /// 앱이 답으로 대는 암호. 0.2.0-beta.20까지의 앱은 적지 않는다.
+    #[serde(default)]
+    answer: String,
 }
+
+/// 앱이 답할 때까지 기다리는 시간
+const PATIENCE: Duration = Duration::from_secs(3);
 
 fn dial(browser: &str, old: bool) -> Option<TcpStream> {
     let door: Door = serde_json::from_slice(&std::fs::read(dir()?.join("link.json")).ok()?).ok()?;
     let mut s = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, door.port).into(), Duration::from_secs(1)).ok()?;
     let _ = s.set_nodelay(true);
     write_frame(&mut s, json!({ "token": door.token, "browser": browser, "old": old }).to_string().as_bytes()).ok()?;
+    let _ = s.set_read_timeout(Some(PATIENCE));
+    let answer: Value = serde_json::from_slice(&read_frame(&mut s, MAX_HELLO)?).ok()?;
+    if door.answer.is_empty() || answer["answer"].as_str() != Some(&door.answer) {
+        return None;
+    }
+    let _ = s.set_read_timeout(None);
     Some(s)
 }
 
@@ -172,6 +186,14 @@ pub struct Tab {
     pub frame: String,
 }
 
+/// 유튜브 목록에서 썸네일에 마우스를 올리면 나오는 미리보기. Windows의 미디어 목록에서 알아보고 빼는 데만 쓴다.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Preview {
+    pub title: String,
+    pub duration: f64,
+}
+
 #[derive(Deserialize, Clone)]
 struct Download {
     progress: Option<f64>,
@@ -184,6 +206,7 @@ struct Conn {
     out: TcpStream,
     download: Option<Download>,
     tabs: Vec<Tab>,
+    previews: Vec<Preview>,
     /// ("art" | "icon", 탭) → data URL
     pictures: HashMap<(String, i64), Arc<str>>,
 }
@@ -201,20 +224,23 @@ pub struct Browser {
     /// Microsoft Store 앱이면 앱 ID, 아니면 실행 파일 경로
     pub app: String,
     pub tabs: Vec<Tab>,
+    pub previews: Vec<Preview>,
 }
 
 #[derive(Clone, Default)]
 pub struct Link {
     conns: Arc<Mutex<HashMap<u64, Conn>>>,
+    /// link.json에 적은 암호. 앱을 끌 때 내가 적은 것인지 본다.
+    token: Arc<str>,
 }
 
 impl Link {
     pub fn start() -> Self {
-        let link = Link::default();
+        let (token, answer) = (token(), token());
+        let link = Link { token: token.as_str().into(), ..Default::default() };
         let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)) else { return link };
-        let token = token();
         let Some(dir) = dir() else { return link };
-        let door = listener.local_addr().ok().map(|a| Door { port: a.port(), token: token.clone() });
+        let door = listener.local_addr().ok().map(|a| Door { port: a.port(), token, answer: answer.clone() });
         let _ = std::fs::create_dir_all(&dir);
         if std::fs::write(dir.join("link.json"), json!(door).to_string()).is_err() {
             return link;
@@ -223,27 +249,40 @@ impl Link {
         crate::spawn("link", move || {
             for (key, s) in listener.incoming().enumerate() {
                 if let Ok(s) = s {
-                    let (shared, token) = (shared.clone(), token.clone());
-                    crate::spawn("link-tab", move || shared.serve(key as u64, s, &token));
+                    let (shared, answer) = (shared.clone(), answer.clone());
+                    crate::spawn("link-tab", move || shared.serve(key as u64, s, &answer));
                 }
             }
         });
         link
     }
 
-    fn serve(&self, key: u64, mut s: TcpStream, token: &str) {
+    /// 앱이 꺼진다. 받을 곳이 없어진 주소를 남겨 두지 않는다. 그사이 새로 켜진 앱이 적은 것이면 그대로 둔다.
+    pub fn leave(&self) {
+        let Some(file) = dir().map(|d| d.join("link.json")) else { return };
+        let door = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Door>(&b).ok());
+        if door.is_some_and(|d| *d.token == *self.token) {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+
+    fn serve(&self, key: u64, mut s: TcpStream, answer: &str) {
         let _ = s.set_nodelay(true);
-        let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+        let _ = s.set_read_timeout(Some(PATIENCE));
         let Some(hello) = read_frame(&mut s, MAX_HELLO).and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { return };
-        if hello["token"].as_str() != Some(token) {
+        if hello["token"].as_str() != Some(&*self.token) {
             return;
         }
         let _ = s.set_read_timeout(None);
-        let Ok(out) = s.try_clone() else { return };
+        let Ok(mut out) = s.try_clone() else { return };
         let _ = out.set_write_timeout(Some(Duration::from_secs(1)));
+        // 업데이트하기 전에 떠 있던 중계는 이 말을 확장에 그대로 옮긴다. 확장은 모르는 말이라 무시한다.
+        if write_frame(&mut out, json!({ "type": "ready", "answer": answer }).to_string().as_bytes()).is_err() {
+            return;
+        }
         let browser = hello["browser"].as_str().unwrap_or_default().to_string();
         remember(&browser);
-        self.conns.lock().unwrap().insert(key, Conn { browser, old: hello["old"] == true, out, download: None, tabs: vec![], pictures: HashMap::new() });
+        self.conns.lock().unwrap().insert(key, Conn { browser, old: hello["old"] == true, out, download: None, tabs: vec![], previews: vec![], pictures: HashMap::new() });
         while let Some(body) = read_frame(&mut s, MAX_FRAME) {
             let Ok(mut msg) = serde_json::from_slice::<Value>(&body) else { continue };
             let mut conns = self.conns.lock().unwrap();
@@ -254,6 +293,7 @@ impl Link {
                 }
                 Some("tabs") => {
                     c.tabs = tabs(msg["tabs"].take());
+                    c.previews = previews(msg["previews"].take());
                     c.pictures.retain(|(_, id), _| c.tabs.iter().any(|t| t.id == *id));
                 }
                 Some(kind @ ("art" | "icon")) => {
@@ -293,7 +333,7 @@ impl Link {
         let mut out: Vec<Browser> = conns
             .iter()
             .filter(|(_, c)| !c.replaced(&conns))
-            .map(|(k, c)| Browser { key: *k, app: c.browser.clone(), tabs: c.tabs.clone() })
+            .map(|(k, c)| Browser { key: *k, app: c.browser.clone(), tabs: c.tabs.clone(), previews: c.previews.clone() })
             .collect();
         out.sort_by_key(|b| b.key);
         out
@@ -331,6 +371,12 @@ impl Link {
 }
 
 /// 확장이 보낸 탭 목록. 값의 꼴이 맞지 않는 탭만 빼고 나머지는 살린다.
+/// 0.1.11까지의 확장은 보내지 않는다
+fn previews(list: Value) -> Vec<Preview> {
+    let Value::Array(list) = list else { return vec![] };
+    list.into_iter().take(50).filter_map(|p| serde_json::from_value(p).ok()).collect()
+}
+
 fn tabs(list: Value) -> Vec<Tab> {
     let Value::Array(list) = list else { return vec![] };
     list.into_iter().filter(|t| t["id"].is_i64()).filter_map(|t| serde_json::from_value(t).ok()).collect()
@@ -666,6 +712,42 @@ mod tests {
         (0..150).any(|_| ok() || { std::thread::sleep(Duration::from_millis(20)); false })
     }
 
+    /// 앱이 꺼지거나 멎은 채 끝나면 link.json이 남고, 그 포트를 다른 프로그램이 쓸 수 있다. 앱인지 확인하기 전에는 재생 중인 탭을 알려 주지 않는다.
+    #[test]
+    fn says_nothing_to_a_stranger_on_the_old_port() {
+        let file = dir().unwrap().join("link.json");
+        std::fs::create_dir_all(dir().unwrap()).unwrap();
+        let _ = std::fs::remove_file(&file);
+        assert!(dial("b", false).is_none());
+        let answers = [Some(r#"{"type":"ready","answer":"other"}"#), Some(r#"{"answer":""}"#), Some("hi"), None];
+        for (written, answer) in answers.iter().flat_map(|a| [("secret", a), ("", a)]) {
+            let stranger = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let port = stranger.local_addr().unwrap().port();
+            std::fs::write(&file, json!({ "port": port, "token": "t", "answer": written }).to_string()).unwrap();
+            let answer = answer.map(str::to_string);
+            let heard = std::thread::spawn(move || {
+                let (mut s, _) = stranger.accept().unwrap();
+                let hello = read_frame(&mut s, MAX_FRAME).unwrap();
+                if let Some(a) = answer { write_frame(&mut s, a.as_bytes()).unwrap() } else { let _ = s.shutdown(Shutdown::Write); }
+                (hello, read_frame(&mut s, MAX_FRAME))
+            });
+            assert!(dial("b", false).is_none(), "{written}");
+            let (hello, more) = heard.join().unwrap();
+            assert_eq!(serde_json::from_slice::<Value>(&hello).unwrap(), json!({ "token": "t", "browser": "b", "old": false }));
+            assert!(more.is_none());
+        }
+        // 예전 앱이 적은 것에는 답이 없다
+        std::fs::write(&file, r#"{"port":1,"token":"t"}"#).unwrap();
+        assert!(serde_json::from_slice::<Door>(&std::fs::read(&file).unwrap()).is_ok());
+        // 앱을 끄면 자기가 적은 주소만 지운다
+        let first = Link::start();
+        let second = Link::start();
+        first.leave();
+        assert!(file.exists() && dial("b", false).is_some());
+        second.leave();
+        assert!(!file.exists() && dial("b", false).is_none());
+    }
+
     #[test]
     fn web_pages_and_silent_programs_are_kept_out() {
         let link = Link::start();
@@ -761,6 +843,10 @@ mod tests {
         assert_eq!(ids(json!([{ "id": 1, "duration": null }, 7, null, { "id": 3 }])), [3]);
         assert_eq!(ids(json!([{ "title": "번호 없음" }, { "id": 3 }])), [3]);
         assert!(ids(json!("탭 아님")).is_empty());
+        // 미리보기를 보내지 않는 예전 확장도 있다
+        let seen = |v: Value| previews(v).iter().map(|p| p.duration).collect::<Vec<_>>();
+        assert_eq!(seen(json!([{ "title": "a", "duration": 30.5 }, { "title": 5 }, 7, { "duration": 9 }])), [30.5, 9.0]);
+        assert!(seen(Value::Null).is_empty());
     }
 
     #[test]

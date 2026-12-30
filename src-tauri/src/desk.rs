@@ -25,7 +25,7 @@ use crate::log::log;
 use crate::place::{self, Area};
 use crate::{PANEL_H, PANEL_W, PILL_H, PILL_LEAST, PILL_W, Shared};
 use std::sync::{Mutex, OnceLock};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicIsize, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -53,6 +53,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetParent,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_CHILD, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_VISIBLE,
+    EndMenu, HMENU, PostMessageW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TrackPopupMenu, WM_NULL,
     CallNextHookEx, DispatchMessageW, GetClassNameW, GetForegroundWindow, GetShellWindow, SwitchToThisWindow, GetWindowThreadProcessId, SetForegroundWindow, GetMessageW, HC_ACTION, MSG, MSLLHOOKSTRUCT, HHOOK, SetWindowsHookExW,
     TranslateMessage, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
     HWND_BOTTOM, HWND_NOTOPMOST, IsHungAppWindow, WM_MOUSEACTIVATE, MA_NOACTIVATE, IsIconic,
@@ -91,6 +92,9 @@ static PANEL_NEED: AtomicI32 = AtomicI32::new(0);
 /// 패널 창을 몇 번 열었는지
 static OPENS: AtomicU32 = AtomicU32::new(0);
 static PANEL_AT: Mutex<Option<At>> = Mutex::new(None);
+static APP: OnceLock<AppHandle> = OnceLock::new();
+/// 상태창에서 연 설정 메뉴가 떠 있는지. 그동안에는 활성 창을 바꾸거나 패널을 닫지 않는다. 그러면 메뉴도 닫힌다.
+static MENU_OPEN: AtomicBool = AtomicBool::new(false);
 /// 작업 표시줄에 붙은 창 안에서 상태창이 보이는 부분 (왼쪽 끝, 오른쪽 끝). 창 전체가 상태창이면 둘 다 0
 static EDGES: [AtomicI32; 2] = [AtomicI32::new(0), AtomicI32::new(0)];
 /// 상태창이 화면에 보이는지. 작업 표시줄이 숨었거나 다른 창이 덮고 있으면 긴 제목을 흘려보내지 않는다.
@@ -122,6 +126,7 @@ pub fn start(app: AppHandle, pill: &WebviewWindow, panel: &WebviewWindow) -> tau
     PILL.store(ph.0 as isize, Ordering::SeqCst);
     PANEL.store(nh.0 as isize, Ordering::SeqCst);
     panel_memory(&app, false);
+    let _ = APP.set(app.clone());
     crate::old::mark(ph);
     crate::old::mark(nh);
     unsafe {
@@ -151,6 +156,12 @@ pub fn start(app: AppHandle, pill: &WebviewWindow, panel: &WebviewWindow) -> tau
 
 /// 클릭과 휠은 받되, 위젯을 클릭할 때 일반 창 앞으로 가져오지 않는다.
 unsafe extern "system" fn widget_mouse(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
+    if msg == ASK_MENU {
+        if let Some(app) = APP.get() {
+            menu_show(app);
+        }
+        return LRESULT(0);
+    }
     if msg == WM_MOUSEACTIVATE && WIDGET.load(Ordering::SeqCst) {
         return LRESULT(MA_NOACTIVATE as isize);
     }
@@ -347,21 +358,11 @@ pub fn panel_show(app: &AppHandle, open: bool, view: &str, need: f64) {
             panel_memory(app, false);
             // 상태창·패널 때문에 작업 표시줄이 활성인 채로 남아 있으면, 원래 쓰던 창으로 돌려준다.
             // 그래야 마우스가 작업 표시줄을 떠나는 대로 바로 숨는다. (바깥을 눌러 닫혔으면 이미 그 창이 활성이라 할 일 없음)
-            if EMBEDDED.load(Ordering::SeqCst) {
+            if EMBEDDED.load(Ordering::SeqCst) && !MENU_OPEN.load(Ordering::SeqCst) {
                 let fg = GetForegroundWindow();
                 let tb = hwnd(&TASKBAR);
-                let prev = hwnd(&PREV_FG);
-                log(&format!("panel close: fg={} prev={}", win_desc(fg), win_desc(prev)));
                 if fg == tb || fg == panel || fg == pill || GetWindowThreadProcessId(fg, None) == GetWindowThreadProcessId(tb, None) {
-                    let target = if !prev.0.is_null() && IsWindow(Some(prev)).as_bool() && IsWindowVisible(prev).as_bool() {
-                        prev
-                    } else {
-                        // 기억한 창이 없으면 바탕화면으로
-                        GetShellWindow()
-                    };
-                    if !target.0.is_null() {
-                        force_foreground(target);
-                    }
+                    give_back();
                 }
             }
             app.state::<Shared>().rects.lock().unwrap().clear();
@@ -377,6 +378,7 @@ pub fn panel_show(app: &AppHandle, open: bool, view: &str, need: f64) {
         } else {
             let _ = SetWindowPos(panel, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
+        TAPPED.store(NOT_TAPPED, Ordering::SeqCst);
         // 작업 표시줄에 붙어 있으면 작업 표시줄을 활성 창으로 (클릭이 이미 그렇게 했으면 아무 일도 없다)
         if EMBEDDED.load(Ordering::SeqCst) {
             let tb = hwnd(&TASKBAR);
@@ -391,15 +393,80 @@ pub fn panel_show(app: &AppHandle, open: bool, view: &str, need: f64) {
     }
 }
 
+/// 원래 쓰던 창을 다시 활성으로
+fn give_back() {
+    unsafe {
+        let prev = hwnd(&PREV_FG);
+        log(&format!("give back: fg={} prev={}", win_desc(GetForegroundWindow()), win_desc(prev)));
+        let target = if !prev.0.is_null() && IsWindow(Some(prev)).as_bool() && IsWindowVisible(prev).as_bool() {
+            prev
+        } else {
+            // 기억한 창이 없으면 바탕화면으로
+            GetShellWindow()
+        };
+        if !target.0.is_null() {
+            force_foreground(target);
+        }
+    }
+}
+
+/* ---------- 상태창에서 여는 설정 메뉴 ---------- */
+
+const ASK_MENU: u32 = WM_APP + 1;
+
+/// 메뉴는 고르거나 닫을 때까지 돌아오지 않는다. 화면이 시킨 일을 처리하는 도중에 띄우면 그동안 화면이 멈추므로,
+/// 알림 영역 아이콘을 누른 것처럼 창에 온 메시지에서 띄운다.
+pub fn ask_menu() {
+    let _ = unsafe { PostMessageW(Some(hwnd(&PANEL)), ASK_MENU, WPARAM(0), LPARAM(0)) };
+}
+
+fn menu_show(app: &AppHandle) {
+    // 메뉴를 띄워 둔 채 또 누르면 닫는다
+    if MENU_OPEN.swap(true, Ordering::SeqCst) {
+        let _ = unsafe { EndMenu() };
+        return;
+    }
+    if let (Some((menu, owner)), Some(at)) = (crate::menu_now(app), cursor()) {
+        let owner = HWND(owner as *mut core::ffi::c_void);
+        remember_foreground();
+        unsafe {
+            // 메뉴 주인이 활성 창이어야 바깥을 눌렀을 때 메뉴가 닫힌다
+            take_foreground(owner);
+            let _ = TrackPopupMenu(HMENU(menu as *mut core::ffi::c_void), TPM_BOTTOMALIGN | TPM_LEFTALIGN, at.x, at.y, None, owner, None);
+            let _ = PostMessageW(Some(owner), WM_NULL, WPARAM(0), LPARAM(0));
+        }
+        let owner = owner.0 as isize;
+        std::thread::spawn(move || {
+            // 정보 창처럼 고른 것이 창을 여는 일이면 그 창이 활성이 된다. 그럴 틈을 준 뒤에도 그대로면 쓰던 창으로 돌려준다.
+            std::thread::sleep(Duration::from_millis(250));
+            if !MENU_OPEN.load(Ordering::SeqCst) && unsafe { GetForegroundWindow() }.0 as isize == owner {
+                give_back();
+            }
+        });
+    }
+    MENU_OPEN.store(false, Ordering::SeqCst);
+    let _ = app.emit("menu-closed", ());
+}
+
 fn win_desc(h: HWND) -> String {
     let mut buf = [0u16; 64];
     let n = unsafe { GetClassNameW(h, &mut buf) };
     format!("{:x}({})", h.0 as usize, String::from_utf16_lossy(&buf[..n.max(0) as usize]))
 }
 
-/// 다른 프로세스 창이 활성이어도 활성 창을 바꾼다 (지금 활성 창의 입력 큐에 잠깐 붙어서 SetForegroundWindow,
-/// 그래도 안 되면 SwitchToThisWindow).
+/// 다른 프로세스 창이 활성이어도 활성 창을 바꾼다. take_foreground로 안 되면 SwitchToThisWindow.
 fn force_foreground(h: HWND) -> bool {
+    take_foreground(h) || unsafe {
+        SwitchToThisWindow(h, true);
+        std::thread::sleep(Duration::from_millis(30));
+        let now = GetForegroundWindow();
+        log(&format!("foreground switch: now={}", win_desc(now)));
+        now == h
+    }
+}
+
+/// 지금 활성 창의 입력 큐에 잠깐 붙어서 SetForegroundWindow
+fn take_foreground(h: HWND) -> bool {
     unsafe {
         let fg = GetForegroundWindow();
         if fg == h {
@@ -423,12 +490,7 @@ fn force_foreground(h: HWND) -> bool {
             ok = SetForegroundWindow(h).as_bool();
             dummy = true;
         }
-        let mut now = GetForegroundWindow();
-        if now != h {
-            SwitchToThisWindow(h, true);
-            std::thread::sleep(Duration::from_millis(30));
-            now = GetForegroundWindow();
-        }
+        let now = GetForegroundWindow();
         log(&format!(
             "foreground {} -> {} : set={ok} attached={attached} dummy={dummy} now={}",
             win_desc(fg), win_desc(h), win_desc(now)
@@ -510,6 +572,24 @@ fn fullscreen_app_running() -> bool {
         Ok(q) => q == QUNS_BUSY || q == QUNS_RUNNING_D3D_FULL_SCREEN || q == QUNS_PRESENTATION_MODE,
         Err(_) => false,
     }
+}
+
+/// 상태창이 있는 모니터를 전체 화면 앱이 쓰고 있는지. Windows는 어느 모니터인지 알려 주지 않으므로 그 모니터를 다 덮은 창이 있는지도 본다.
+/// 다른 모니터에서 영상이나 게임을 전체 화면으로 띄워도 이쪽의 상태창은 그대로 둔다.
+fn fullscreen_here(at: Area) -> bool {
+    fullscreen_app_running() && {
+        let full = screen(unsafe { MonitorFromRect(&RECT { left: at.l, top: at.t, right: at.r, bottom: at.b }, MONITOR_DEFAULTTONEAREST) }).full;
+        let (own, desktop) = (unsafe { GetCurrentProcessId() }, [unsafe { GetShellWindow() }, desktop_layer()]);
+        let next = |after| unsafe { FindWindowExW(None, after, PCWSTR::null(), PCWSTR::null()) }.ok();
+        std::iter::successors(next(None), |h| next(Some(*h))).take(20_000).any(|h| {
+            turned_on(h) && window_area(h).is_some_and(|a| fills(a, full)) && !desktop.contains(&h) && class_of(h) != "WorkerW" && pid_of(h) != own && !cloaked(h)
+        })
+    }
+}
+
+/// 창이 모니터를 빈틈없이 덮는지
+fn fills(window: Area, monitor: Area) -> bool {
+    window.l <= monitor.l && window.t <= monitor.t && window.r >= monitor.r && window.b >= monitor.b
 }
 
 fn pid_of(h: HWND) -> u32 {
@@ -917,14 +997,11 @@ fn tell(app: &AppHandle, at: Option<PillAt>) {
     let _ = app.emit("pill-at", at);
 }
 
-/// Windows의 ‘애니메이션 효과’가 꺼져 있는지. 화면(prefers-reduced-motion)처럼 켤 때 한 번 읽는다.
+/// Windows의 ‘애니메이션 효과’가 꺼져 있는지. 켜 둔 채로 바꿔도 화면(prefers-reduced-motion)과 함께 따른다.
 fn still_motion() -> bool {
-    static STILL: OnceLock<bool> = OnceLock::new();
-    *STILL.get_or_init(|| {
-        let mut on = windows::core::BOOL(1);
-        let read = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&raw mut on as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
-        read.is_ok() && !on.as_bool()
-    })
+    let mut on = windows::core::BOOL(1);
+    let read = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&raw mut on as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
+    read.is_ok() && !on.as_bool()
 }
 
 /// 사라졌다가 나타날 때 떠난 자리를 남겨 두는 시간 (화면이 그동안 흐려지며 사라진다)
@@ -1048,13 +1125,14 @@ fn layout_pill(app: &AppHandle, st: &mut PillState) {
                 EDGES.iter().for_each(|e| e.store(0, Ordering::Relaxed));
                 tell(app, None);
             }
-            if !widget && fullscreen_app_running() {
-                visible = false;
-            }
-            fallback.unwrap_or_else(|| {
+            let (x, y, w, h) = fallback.unwrap_or_else(|| {
                 let (x, y, w, h, _) = desk_spot(if widget { s.widget_pos } else { s.desk_pos });
                 (x, y, w, h)
-            })
+            });
+            if !widget && fullscreen_here(Area { l: x, t: y, r: x + w, b: y + h }) {
+                visible = false;
+            }
+            (x, y, w, h)
         };
         if switched || old_parent != st.parent {
             st.geom = (0, 0, 0, 0);
@@ -1125,6 +1203,7 @@ fn reborn(app: &AppHandle) {
         std::thread::sleep(Duration::from_millis(500));
     }
     log("taskbar is back, restarting");
+    crate::keep_sleep(app);
     crate::single::release();
     app.request_restart();
 }
@@ -1328,11 +1407,12 @@ fn watch(app: AppHandle) {
         }
         let scale = dpi_scale(panel);
         let rects = app.state::<Shared>().rects.lock().unwrap().clone();
-        let in_panel = rects.iter().any(|r| {
+        let on_panel = |pt: POINT| rects.iter().any(|r| {
             let px = (pt.x - wr.left) as f64 / scale;
             let py = (pt.y - wr.top) as f64 / scale;
             px >= r[0] && px <= r[0] + r[2] && py >= r[1] && py <= r[1] + r[3]
         });
+        let in_panel = on_panel(pt);
         // 바탕화면에서는 패널을 연 채로도 새 작업을 보여 준 뒤 돌아온다. 마우스가 패널 위면 화면이 그걸 미룬다.
         if in_panel != hover {
             hover = in_panel;
@@ -1341,7 +1421,8 @@ fn watch(app: AppHandle) {
         let in_pill = pt.x >= pr.l && pt.x < pr.r && pt.y >= pr.t && pt.y < pr.b;
 
         // 패널을 누르면 웹 화면이 포커스를 가져가 패널이 활성 창이 된다. 그러면 작업 표시줄이 숨으므로 곧바로 돌려준다.
-        if EMBEDDED.load(Ordering::SeqCst) && unsafe { GetForegroundWindow() } == panel {
+        let menu = MENU_OPEN.load(Ordering::SeqCst);
+        if !menu && EMBEDDED.load(Ordering::SeqCst) && unsafe { GetForegroundWindow() } == panel {
             force_foreground(hwnd(&TASKBAR));
         }
 
@@ -1354,6 +1435,8 @@ fn watch(app: AppHandle) {
             continue;
         }
         let down = [VK_LBUTTON, VK_RBUTTON].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0);
+        // 터치패드를 톡 치는 것처럼 짧은 누름은 두 번 보는 사이에 끝나기도 해서, 훅이 적어 둔 것도 본다
+        let tapped = point(TAPPED.swap(NOT_TAPPED, Ordering::SeqCst)).is_some_and(|p| !on_panel(p));
         let anchor = PANEL_ANCHOR_TOP.load(Ordering::SeqCst);
         // 위쪽 작업 표시줄은 올라가면서 숨고, 아래쪽은 내려가면서 숨는다.
         let below = PANEL_AT.lock().unwrap().is_some_and(|at| at.below);
@@ -1362,7 +1445,12 @@ fn watch(app: AppHandle) {
             follow_panel(&app);
         }
         let sunk = st.parent != 0 && travel > 4;
-        if (down && !was_down && !in_panel && !in_pill) || (sunk && !in_panel) {
+        // 설정 메뉴를 누르는 것은 바깥을 누른 것이 아니다. 메뉴가 닫히면 화면이 목록을 닫는다.
+        if menu {
+            was_down = down;
+            continue;
+        }
+        if tapped || (down && !was_down && !in_panel && !in_pill) || (sunk && !in_panel) {
             let _ = app.emit("outside-click", ());
             PANEL_ANCHOR_TOP.store(pr.t, Ordering::SeqCst);
         }
@@ -1414,6 +1502,18 @@ fn exposed(pill: HWND, pt: POINT) -> bool {
     !top.0.is_null() && top == unsafe { GetAncestor(pill, GA_ROOT) }
 }
 
+/// 상태창 밖에서 마지막으로 누른 자리 (화면 좌표를 한 수로 묶은 것)
+static TAPPED: AtomicI64 = AtomicI64::new(NOT_TAPPED);
+const NOT_TAPPED: i64 = i64::MIN;
+
+fn packed(pt: POINT) -> i64 {
+    (pt.x as i64) << 32 | pt.y as u32 as i64
+}
+
+fn point(packed: i64) -> Option<POINT> {
+    (packed != NOT_TAPPED).then_some(POINT { x: (packed >> 32) as i32, y: packed as i32 })
+}
+
 /// 상태창이 누름을 가져간 버튼들. 1: 오른쪽, 2: 가운데
 static TAKEN: AtomicU32 = AtomicU32::new(0);
 
@@ -1442,6 +1542,9 @@ unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
             let mut r = RECT::default();
             if let Some(p) = shown_part(pill) && GetWindowRect(pill, &mut r).is_ok() {
                 let inside = m.pt.x >= p.l && m.pt.x < p.r && m.pt.y >= p.t && m.pt.y < p.b && exposed(pill, m.pt);
+                if !inside && matches!(wp.0 as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN) {
+                    TAPPED.store(packed(m.pt), Ordering::Relaxed);
+                }
                 if !inside && !PRESSED.load(Ordering::Relaxed) {
                     if INSIDE.swap(false, Ordering::Relaxed) {
                         send("leave", 0.0, 0.0, 0.0);
@@ -1595,6 +1698,23 @@ mod tests {
 
     fn bar() -> HWND {
         window(None, WS_EX_TOOLWINDOW, WS_POPUP | WS_VISIBLE, (0, 900, 1600, 48))
+    }
+
+    #[test]
+    fn taps_keep_their_place() {
+        for (x, y) in [(0, 0), (3839, 2159), (-1920, -5), (-1, 1080), (i32::MAX, i32::MIN)] {
+            let p = point(packed(POINT { x, y })).unwrap();
+            assert_eq!((p.x, p.y), (x, y));
+        }
+        assert!(point(NOT_TAPPED).is_none());
+    }
+
+    #[test]
+    fn full_screen_means_the_whole_monitor() {
+        let area = |l, t, r, b| Area { l, t, r, b };
+        let (main, side) = (area(0, 0, 3840, 2160), area(3840, 0, 5760, 1080));
+        assert!(fills(main, main) && fills(area(-8, -8, 3848, 2168), main) && fills(area(0, 0, 5760, 2160), side));
+        assert!(!fills(main, side) && !fills(side, main) && !fills(area(0, 0, 3840, 2112), main));
     }
 
     const NOBODY: u32 = 0;

@@ -52,6 +52,8 @@ mod sleep;
 mod taskprog;
 #[cfg(windows)]
 mod theme;
+#[cfg(windows)]
+mod update;
 
 /// 이름, 앱 ID, 홈페이지. tauri.conf.json에서 온다(build.rs). 이름을 바꾸는 방법은 docs/이름 바꾸기.md
 pub const APP_NAME: &str = env!("APP_NAME");
@@ -91,6 +93,10 @@ pub struct Settings {
     pub lang: String,
     /// 카드로 보여 주지 않는 재생 앱. 재생에는 손대지 않는다.
     pub hidden: Vec<HiddenApp>,
+    /// 새 버전이 나왔는지 GitHub에서 확인한다 (update.rs)
+    pub updates: bool,
+    /// ‘나중에’를 고른 새 버전. 그 버전은 카드로 다시 알리지 않는다.
+    pub later: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -108,7 +114,7 @@ impl Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { mode: "C".into(), place: "tray".into(), nudge: 0, desk_pos: None, widget_pos: None, show_idle: true, log: false, lang: "auto".into(), hidden: vec![] }
+        Self { mode: "C".into(), place: "tray".into(), nudge: 0, desk_pos: None, widget_pos: None, show_idle: true, log: false, lang: "auto".into(), hidden: vec![], updates: true, later: String::new() }
     }
 }
 
@@ -121,6 +127,8 @@ pub struct Shared {
     pub link: link::Link,
     pub sleep: sleep::Sleep,
     pub screen: Screen,
+    #[cfg(windows)]
+    pub updates: update::Updates,
     #[cfg(windows)]
     pub media_tx: Mutex<Option<std::sync::mpsc::Sender<media::Cmd>>>,
 }
@@ -256,8 +264,10 @@ fn get_settings(app: AppHandle) -> serde_json::Value {
 }
 
 #[tauri::command]
-fn screen_ready(state: State<Shared>) {
+fn screen_ready(app: AppHandle, state: State<Shared>) {
     state.screen.open();
+    // 다시 켜지며 이어받은 잠들기 타이머
+    tell_sleep(&app);
 }
 
 /// [작업 표시줄 안에서 상태창의 자리(붙어 있지 않으면 null), 화면에 보이는지]
@@ -319,9 +329,36 @@ fn set_sleep(app: &AppHandle, minutes: u32, after: Duration) {
     sleep_changed(app);
 }
 
+/// 탐색기가 다시 켜져 앱도 스스로 다시 켤 때, 잠들기 타이머를 다음 앱에 넘긴다. 환경 변수는 다시 켜지는 앱에만 전해지고 남지 않는다.
+const SLEEP_NOTE: &str = "GLANCE_TRAY_SLEEP";
+
+fn clock_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+#[cfg(windows)]
+pub fn keep_sleep(app: &AppHandle) {
+    if let Some(note) = app.state::<Shared>().sleep.note(Instant::now(), clock_ms()) {
+        // Windows의 환경 변수는 여러 스레드에서 바꿔도 안전하다
+        unsafe { std::env::set_var(SLEEP_NOTE, note) };
+    }
+}
+
+fn resume_sleep(app: &AppHandle) {
+    let Ok(note) = std::env::var(SLEEP_NOTE) else { return };
+    unsafe { std::env::remove_var(SLEEP_NOTE) };
+    if let Some((minutes, left)) = sleep::Sleep::from_note(&note, clock_ms()) {
+        app.state::<Shared>().sleep.set(minutes, left, Instant::now());
+    }
+}
+
 /// 타이머가 켜지거나 꺼진 것을 메뉴와 화면에 알린다. 화면에는 남은 초(꺼졌으면 null)를 보낸다.
 pub fn sleep_changed(app: &AppHandle) {
     sync_menu(app);
+    tell_sleep(app);
+}
+
+fn tell_sleep(app: &AppHandle) {
     let left = app.state::<Shared>().sleep.left(Instant::now()).map(|(_, left)| left.as_secs_f64());
     let _ = app.emit("sleep", left);
 }
@@ -399,7 +436,7 @@ async fn close_cmd(
                 if media::send_tab(&link, &id, "close", serde_json::Value::Null) { quit::DONE } else { quit::MISSING }
             } else {
                 let source = audio::Source::resolve(&app_id);
-                if source.browser { closetab::close(&source, &title, &artist, playing, wait_open) } else { quit::program(&source, &title, &artist, playing) }
+                if source.browser && !source.web { closetab::close(&source, &title, &artist, playing, wait_open) } else { quit::program(&source, &title, &artist, playing) }
             };
             log::log(&format!("close {}: {result}", log::app_name(&app_id)));
             result.to_string()
@@ -435,6 +472,8 @@ async fn copy_cmd(win: i64, token: String, action: String) -> Result<(), String>
 /* ---------- 알림 영역 메뉴 ---------- */
 
 struct MenuItems {
+    /// 알림 영역 아이콘에 끼워 둔 메뉴. 상태창에서 열 때도 이것을 띄운다.
+    menu: Menu<tauri::Wry>,
     mode: Vec<(String, CheckMenuItem<tauri::Wry>)>,
     place: Vec<(String, CheckMenuItem<tauri::Wry>)>,
     lang: Vec<(String, CheckMenuItem<tauri::Wry>)>,
@@ -443,6 +482,7 @@ struct MenuItems {
     autostart: CheckMenuItem<tauri::Wry>,
     show_idle: CheckMenuItem<tauri::Wry>,
     log: CheckMenuItem<tauri::Wry>,
+    updates: CheckMenuItem<tauri::Wry>,
 }
 
 fn autostart_on() -> bool {
@@ -464,6 +504,23 @@ fn sync_menu(app: &AppHandle) {
             let _ = item.set_checked(*v == minutes);
         }
     }
+}
+
+/// 상태창이나 목록에서 설정 메뉴를 연다. 알림 영역 아이콘의 메뉴와 같은 것이 마우스 자리에 뜬다.
+#[tauri::command]
+fn show_menu() {
+    #[cfg(windows)]
+    desk::ask_menu();
+}
+
+/// 지금의 메뉴와, 메뉴에서 고른 것을 받는 창(알림 영역 아이콘의 창). 창을 만든 스레드에서만 부른다.
+#[cfg(windows)]
+fn menu_now(app: &AppHandle) -> Option<(isize, isize)> {
+    use tauri::menu::ContextMenu;
+    sync_menu(app);
+    let menu = app.try_state::<Mutex<MenuItems>>()?.lock().unwrap().menu.clone();
+    let owner = app.tray_by_id("main")?.with_inner_tray_icon(|t| t.window_handle() as isize).ok()?;
+    Some((menu.hpopupmenu().ok()?, owner))
 }
 
 /// (고른 값, 메뉴 제목)
@@ -505,6 +562,7 @@ fn build_menu(app: &AppHandle, s: &Settings) -> tauri::Result<TrayMenu> {
     let autostart = check("autostart", tr("menu.autostart"), autostart_on())?;
     let show_idle = check("show-idle", tr("menu.show-idle"), s.show_idle)?;
     let log = check("log", tr("menu.log"), s.log)?;
+    let updates = check("updates", tr("menu.updates"), s.updates)?;
     // 숨긴 앱이 있을 때만 나온다
     let hidden = Submenu::new(app, tr("menu.hidden"), true)?;
     for h in &s.hidden {
@@ -514,13 +572,18 @@ fn build_menu(app: &AppHandle, s: &Settings) -> tauri::Result<TrayMenu> {
         hidden.append_items(&[&PredefinedMenuItem::separator(app)?, &item("show-all", tr("menu.show-all"))?])?;
     }
     let menu = Menu::with_items(app, &[
-        &mode_menu, &place_menu, &sleep_menu, &show_idle, &autostart, &item("extension", tr("menu.extension"))?, &lang_menu, &log,
+        &mode_menu, &place_menu, &sleep_menu, &show_idle, &autostart, &item("extension", tr("menu.extension"))?, &lang_menu, &updates, &log,
         &PredefinedMenuItem::separator(app)?, &item("about", tr("menu.about"))?, &item("quit", tr("menu.quit"))?,
     ])?;
     if !s.hidden.is_empty() {
         menu.insert(&hidden, 4)?;
     }
-    Ok((menu, MenuItems { mode, place, lang, sleep, sleep_menu, autostart, show_idle, log }))
+    // 새 버전이 있으면 맨 위에 나온다
+    #[cfg(windows)]
+    if let Some(version) = app.state::<Shared>().updates.version() {
+        menu.insert_items(&[&item("update", &update::menu_text(&version))?, &PredefinedMenuItem::separator(app)?], 0)?;
+    }
+    Ok((menu.clone(), MenuItems { menu, mode, place, lang, sleep, sleep_menu, autostart, show_idle, log, updates }))
 }
 
 /// 메뉴 글자에서 &는 다음 글자에 밑줄을 긋는 표시라, 이름에 든 것은 두 번 쓴다
@@ -621,6 +684,8 @@ fn setting_of(id: &str) -> Option<Box<dyn FnOnce(&mut Settings)>> {
         Box::new(|s| s.show_idle = !s.show_idle)
     } else if id == "log" {
         Box::new(|s| s.log = !s.log)
+    } else if id == "updates" {
+        Box::new(|s| s.updates = !s.updates)
     } else {
         return None;
     })
@@ -651,8 +716,18 @@ fn on_menu(app: &AppHandle, id: &str) {
         about::open(app);
         return;
     }
+    #[cfg(windows)]
+    if id == "update" {
+        update::install(app);
+        return;
+    }
     let Some(change) = setting_of(id) else { return };
     let s = update_settings(app, change);
+    #[cfg(windows)]
+    if id == "updates" {
+        app.state::<Shared>().updates.switched(s.updates);
+        update::changed(app);
+    }
     log::enable(s.log);
     if ["lang:", "show-app:", "show-all"].iter().any(|p| id.starts_with(p)) {
         if let Err(e) = rebuild_menu(app, &s) {
@@ -669,6 +744,7 @@ fn on_menu(app: &AppHandle, id: &str) {
         }
         let _ = items.show_idle.set_checked(s.show_idle);
         let _ = items.log.set_checked(s.log);
+        let _ = items.updates.set_checked(s.updates);
     }
     let _ = app.emit("settings", for_screen(&s));
     #[cfg(windows)]
@@ -698,11 +774,12 @@ pub fn run() {
     }
     tauri::Builder::default()
         .manage(Shared { link, ..Default::default() })
-        .invoke_handler(tauri::generate_handler![set_hit_rects, get_settings, screen_ready, media_cmd, volume_cmd, site_icons, close_cmd, panel_show, pill_at, pill_drag, hide_app, sleep_cmd, set_pill_visible, copy_cmd, about::about, about::open_page, about::open_sponsor, connect::connect_list, connect::connect_icon, connect::connect_open])
+        .invoke_handler(tauri::generate_handler![set_hit_rects, get_settings, screen_ready, show_menu, media_cmd, volume_cmd, site_icons, close_cmd, panel_show, pill_at, pill_drag, hide_app, sleep_cmd, set_pill_visible, copy_cmd, about::about, about::open_page, about::open_sponsor, update::update_cmd, connect::connect_list, connect::connect_icon, connect::connect_open])
         .on_menu_event(|app, event| on_menu(app, event.id().as_ref()))
         .setup(|app| {
             let handle = app.handle().clone();
             let settings = loaded_settings(&handle);
+            resume_sleep(&handle);
             let items = build_tray(&handle, &settings)?;
             app.manage(Mutex::new(items));
             #[cfg(windows)]
@@ -715,6 +792,7 @@ pub fn run() {
                 desk::start(handle.clone(), &pill, &panel)?;
                 let tx = media::start(handle.clone(), app.state::<Shared>().link.clone());
                 taskprog::start(handle.clone());
+                update::start(handle.clone());
                 let to = handle.clone();
                 crate::spawn("theme", move || {
                     let _ = theme::Theme::default().watch(|| {
@@ -725,8 +803,9 @@ pub fn run() {
             }
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("상태창 앱을 실행하지 못했습니다");
+        .build(tauri::generate_context!())
+        .expect("상태창 앱을 실행하지 못했습니다")
+        .run(|app, event| if let tauri::RunEvent::Exit = event { app.state::<Shared>().link.leave() });
 }
 
 #[cfg(test)]
@@ -770,7 +849,7 @@ mod tests {
     #[test]
     fn new_options_have_safe_defaults() {
         let s = read(br#"{ "mode": "B", "place": "desk", "nudge": 16 }"#);
-        assert!(s.show_idle && !s.log && s.lang == "auto");
+        assert!(s.show_idle && !s.log && s.lang == "auto" && s.updates && s.later.is_empty());
         assert_eq!(read_settings(std::path::Path::new("Z:/없는/settings.json")).mode, "C");
         for broken in [&b""[..], b"{", b"null", b"[1]", b"\"x\"", &[0; 200], &[0xff, 0xfe, 0x7b]] {
             assert_eq!((read(broken).mode.as_str(), read(broken).place.as_str()), ("C", "tray"));
@@ -818,7 +897,9 @@ mod tests {
         setting_of("place:widget").unwrap()(&mut s);
         setting_of("lang:en").unwrap()(&mut s);
         assert_eq!((s.mode.as_str(), s.place.as_str(), s.lang.as_str()), ("A", "widget", "en"));
-        assert!(setting_of("about").is_none() && setting_of("quit").is_none());
+        setting_of("updates").unwrap()(&mut s);
+        assert!(!s.updates);
+        assert!(setting_of("about").is_none() && setting_of("quit").is_none() && setting_of("update").is_none());
     }
 
     #[test]

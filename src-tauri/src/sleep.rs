@@ -25,6 +25,19 @@ impl Sleep {
         self.0.lock().unwrap().map(|t| (t.minutes, t.until.saturating_duration_since(now)))
     }
 
+    /// 앱이 스스로 다시 켜질 때 다음 앱에 넘겨줄 글: "고른 값:끝나는 때(1970년부터 ms)"
+    pub fn note(&self, now: Instant, clock_ms: u64) -> Option<String> {
+        self.left(now).map(|(minutes, left)| format!("{minutes}:{}", clock_ms + left.as_millis() as u64))
+    }
+
+    /// 앞의 앱이 넘겨준 글을 읽는다: (고른 값, 남은 시간). 메뉴에 없는 값이나 지나치게 먼 때는 믿지 않는다.
+    pub fn from_note(note: &str, clock_ms: u64) -> Option<(u32, Duration)> {
+        let (minutes, until) = note.split_once(':')?;
+        let (minutes, until) = (minutes.parse::<u32>().ok()?, until.parse::<u64>().ok()?);
+        let left = Duration::from_millis(until.saturating_sub(clock_ms));
+        (minutes > 0 && left <= Duration::from_secs(minutes as u64 * 60)).then_some((minutes, left))
+    }
+
     /// 시간이 다 됐는지. 다 됐다고 한 번만 알려 주고 꺼진다.
     pub fn due(&self, now: Instant) -> bool {
         self.0.lock().unwrap().take_if(|t| now >= t.until).is_some()
@@ -53,5 +66,20 @@ mod tests {
         assert_eq!(s.left(at(5000)), Some((15, Duration::ZERO)));
         s.set(0, Duration::ZERO, at(10));
         assert!(!s.due(at(5000)));
+    }
+
+    #[test]
+    fn goes_on_after_the_app_restarts() {
+        let (s, t0) = (Sleep::default(), Instant::now());
+        assert_eq!(s.note(t0, 1000), None);
+        s.set(15, Duration::from_secs(900), t0);
+        let note = s.note(t0 + Duration::from_secs(300), 1_000_000).unwrap();
+        // 다시 켜지는 데 2초 걸렸다
+        assert_eq!(Sleep::from_note(&note, 1_002_000), Some((15, Duration::from_secs(598))));
+        // 그사이 시간이 다 됐으면 바로 멈춘다
+        assert_eq!(Sleep::from_note(&note, 9_000_000), Some((15, Duration::ZERO)));
+        for bad in ["", "15", "0:5", "15:x", "-3:5", "15:99999999999"] {
+            assert_eq!(Sleep::from_note(bad, 1_000_000), None, "{bad}");
+        }
     }
 }

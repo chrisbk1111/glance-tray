@@ -11,7 +11,7 @@
   "stepRun": { "message": "앱을 켜 두세요. 앱과 확장 프로그램은 저절로 이어집니다." },
   "stepPlay": { "message": "브라우저에서 음악이나 영상을 재생하면 작업 표시줄에 카드가 나타납니다." },
   "sendsHead": { "message": "보내는 정보" },
-  "sendsTab": { "message": "소리가 난 탭의 제목, 주소, 사이트 아이콘" },
+  "sendsTab": { "message": "소리가 난 탭의 제목, 사이트(예: example.com), 사이트 아이콘" },
   "sendsMedia": { "message": "재생 중인 것의 제목, 아티스트, 그림" },
   "sendsState": { "message": "재생 여부, 재생 위치와 길이, 음량" },
   "whereHead": { "message": "보내는 곳" },

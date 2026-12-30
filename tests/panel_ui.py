@@ -45,6 +45,60 @@ def test_time_runs_without_a_length(browser):
     assert not w.errors, w.errors
 
 
+def test_clock_of_a_broadcast_is_not_elapsed_time(browser):
+    """BBC 같은 생방송은 위치에 지금 시각(1970년부터 센 초)을 적는다. 497,000시간이라고 보여 주지 않는다."""
+    w = opened(browser, SPOTIFY | {"duration": 0, "canSeek": False, "position": 1_798_580_769})
+    assert w.panel.locator(".cur").inner_text() == ""
+    w.media(SPOTIFY | {"key": "b", "duration": 0, "canSeek": False, "position": 100, "playing": False})
+    w.settle()
+    assert w.panel.locator(".cur").inner_text() == "1:40"
+    assert not w.errors, w.errors
+
+
+def test_close_button_fits_with_a_long_name(browser):
+    """이름이 긴 프로그램의 끄기 버튼이 패널 밖으로 밀려나지 않는다. 다 들어가지 않으면 이름을 빼고 '끄기'만 쓴다."""
+    fits = "e => e.scrollWidth <= e.clientWidth && e.getBoundingClientRect().right <= document.querySelector('#panel').getBoundingClientRect().right - 10"
+    for name, short in ("Some Media Player With An Unusually Long Program Name", True), ("가나다라마바사 아자차카타파하 가나다라마바사 아자차", True), ("Windows PowerShell ISE", False):
+        w = opened(browser, SPOTIFY | {"name": name})
+        b = w.panel.locator(".foot [data-a=quit]")
+        assert b.evaluate(fits), (name, b.inner_text())
+        assert (name not in b.inner_text()) == short, b.inner_text()
+        w = Windows(browser)
+        w.fire(w.pill, "jobs", [{"key": "a", "app": "setup.exe", "name": name, "value": .4, "info": None}])
+        w.settle()
+        w.input("click")
+        w.settle()
+        w.panel.wait_for_timeout(500)
+        b = w.panel.locator(".f-btns [data-a=quit]")
+        assert b.evaluate(fits) and b.evaluate("e => e.scrollHeight <= e.clientHeight"), (name, b.inner_text())
+        assert not w.errors, w.errors
+
+
+def test_site_installed_as_an_app_says_whose_volume(browser):
+    """앱으로 설치한 사이트의 음량은 브라우저 전체에 적용된다. 이름과 끄기는 앱의 것이다."""
+    w = opened(browser, SPOTIFY | {"name": "YouTube Music", "within": "Chrome"})
+    foot = w.panel.locator(".foot")
+    assert foot.locator("span").inner_text() == "음량은 Chrome 전체에 적용돼요"
+    assert foot.locator("span").evaluate("e => e.scrollWidth <= e.clientWidth")
+    assert foot.locator("[data-a=quit]").inner_text() == "끄기"
+    foot.locator("[data-a=quit]").click()
+    w.settle()
+    assert w.calls("close_cmd")[0]["appId"] == "Spotify"
+    assert not w.errors, w.errors
+
+
+def test_hint_for_hidden_app_is_not_cut(browser):
+    """숨긴 앱을 되돌리는 곳은 1.8초만 보이므로 잘리면 안 된다. 그동안 끄기 버튼에서 앱 이름을 뺀다."""
+    w = opened(browser, SPOTIFY | {"name": "Windows Media Player"})
+    assert w.panel.locator(".foot [data-a=quit]").inner_text() == "Windows Media Player 끄기"
+    w.panel.locator("#panel [data-a=hide]").click()
+    w.settle(50)
+    hint = w.panel.locator(".foot span")
+    assert "알림 영역" in hint.inner_text() and hint.evaluate("e => e.scrollWidth <= e.clientWidth"), hint.inner_text()
+    assert w.panel.locator(".foot [data-a=quit]").inner_text() == "끄기"
+    assert not w.errors, w.errors
+
+
 SLOW = """
 window.waiting = 0; window.told = null;
 { const listen = __TAURI__.event.listen, invoke = __TAURI__.core.invoke;
@@ -81,4 +135,4 @@ def test_only_the_left_button_seeks(browser):
 
 
 if __name__ == "__main__":
-    main([test_height_follows_the_card_that_takes_the_first_place, test_time_runs_without_a_length, test_app_waits_until_everything_listens, test_only_the_left_button_seeks])
+    main([test_height_follows_the_card_that_takes_the_first_place, test_time_runs_without_a_length, test_clock_of_a_broadcast_is_not_elapsed_time, test_close_button_fits_with_a_long_name, test_site_installed_as_an_app_says_whose_volume, test_hint_for_hidden_app_is_not_cut, test_app_waits_until_everything_listens, test_only_the_left_button_seeks])
